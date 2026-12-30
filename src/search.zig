@@ -152,6 +152,7 @@ const Searcher = struct {
     deadline: Io.Timestamp,
     nodes: u64 = 0,
     stopped: bool = false,
+    canceled: bool = false,
     pv: [max_ply + 1][max_ply + 1]Move = undefined,
     pv_len: [max_ply + 1]usize = @splat(0),
 
@@ -160,6 +161,10 @@ const Searcher = struct {
         if (s.nodes % 1024 == 0) {
             const now = Io.Timestamp.now(s.io, .awake);
             if (now.nanoseconds >= s.deadline.nanoseconds) s.stopped = true;
+            s.io.checkCancel() catch {
+                s.canceled = true;
+                s.stopped = true;
+            };
         }
         return s.stopped;
     }
@@ -257,9 +262,9 @@ pub fn analyze(io: Io, b: *const Board, budget: Io.Duration, max_depth: usize, o
     for (1..max_depth + 1) |depth| {
         var best: i32 = -infinity;
         for (out.slice(), 0..) |line, i| {
-            try io.checkCancel();
             const floor = @max(-infinity, best -| margin);
             const score = -s.negamax(&b.apply(line.move), depth - 1, 1, -infinity, -floor);
+            if (s.canceled) return error.Canceled;
             if (s.stopped) return;
             best = @max(best, score);
             scratch[i] = .{ .move = line.move, .score = score, .pv_len = s.pv_len[1] + 1 };
@@ -302,4 +307,14 @@ test "wins a hanging queen and does not grab a defended pawn" {
     try std.testing.expectEqual(@as(chess.Square, 35), hanging.items[0].move.to);
     const defended = try testAnalyze("k7/8/2p5/3p4/8/8/8/K2Q4 w - - 0 1", 3);
     try std.testing.expect(defended.items[0].move.to != 35);
+}
+
+test "cancel stops a long search quickly" {
+    const io = std.testing.io;
+    var lines: Lines = .{};
+    var future = try io.concurrent(analyze, .{ io, &Board.initial, .fromSeconds(60), 30, &lines });
+    try io.sleep(.fromMilliseconds(300), .awake);
+    const before = Io.Timestamp.now(io, .awake);
+    try std.testing.expectError(error.Canceled, future.cancel(io));
+    try std.testing.expect(before.durationTo(.now(io, .awake)).toMilliseconds() < 200);
 }

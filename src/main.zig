@@ -7,6 +7,7 @@ pub fn main(init: std.process.Init) !void {
     rl.setTraceLogLevel(.err);
     rl.setConfigFlags(.{ .window_resizable = true, .msaa_4x_hint = true, .vsync_hint = true, .window_highdpi = true });
     rl.initWindow(ui.width, ui.height, "Chess AI");
+    if (!rl.isWindowReady()) return error.NoDisplay;
     defer rl.closeWindow();
     rl.setWindowMinSize(ui.width / 2, ui.height / 2);
     rl.setExitKey(.null);
