@@ -22,14 +22,14 @@ pub fn value(k: Kind) i32 {
 }
 
 const pawn_table = [64]i8{
-    0,  0,  0,  0,   0,   0,  0,  0,
-    50, 50, 50, 50,  50,  50, 50, 50,
-    10, 10, 20, 30,  30,  20, 10, 10,
-    5,  5,  10, 25,  25,  10, 5,  5,
-    0,  0,  0,  20,  20,  0,  0,  0,
-    5,  -5, -10, 0,  0,   -10, -5, 5,
-    5,  10, 10, -20, -20, 10, 10, 5,
-    0,  0,  0,  0,   0,   0,  0,  0,
+    0,  0,  0,   0,   0,   0,   0,  0,
+    50, 50, 50,  50,  50,  50,  50, 50,
+    10, 10, 20,  30,  30,  20,  10, 10,
+    5,  5,  10,  25,  25,  10,  5,  5,
+    0,  0,  0,   20,  20,  0,   0,  0,
+    5,  -5, -10, 0,   0,   -10, -5, 5,
+    5,  10, 10,  -20, -20, 10,  10, 5,
+    0,  0,  0,   0,   0,   0,   0,  0,
 };
 const knight_table = [64]i8{
     -50, -40, -30, -30, -30, -30, -40, -50,
@@ -180,14 +180,14 @@ const Searcher = struct {
     fn negamax(s: *Searcher, b: *const Board, depth: usize, ply: usize, alpha_in: i32, beta: i32) i32 {
         s.pv_len[ply] = 0;
         if (s.outOfTime()) return 0;
-        if (b.halfmove >= 100 or b.insufficientMaterial()) return 0;
         const checked = b.inCheck(b.turn);
         if (ply >= max_ply - 1) return evaluate(b);
-        if (depth == 0 and !checked) return s.quiesce(b, ply, alpha_in, beta);
+        if (depth == 0 and !checked and b.halfmove < 100) return s.quiesce(b, ply, alpha_in, beta);
 
         var list: chess.MoveList = .{};
         b.legalMoves(&list);
         if (list.len == 0) return if (checked) -mate_score + @as(i32, @intCast(ply)) else 0;
+        if (b.halfmove >= 100 or b.insufficientMaterial()) return 0;
         order(b, &list);
 
         const left = if (checked) depth else depth - 1;
@@ -207,6 +207,7 @@ const Searcher = struct {
     }
 
     fn quiesce(s: *Searcher, b: *const Board, ply: usize, alpha_in: i32, beta: i32) i32 {
+        if (b.inCheck(b.turn)) return s.negamax(b, 0, ply, alpha_in, beta);
         s.pv_len[ply] = 0;
         if (s.outOfTime()) return 0;
         const stand = evaluate(b);
@@ -249,7 +250,9 @@ fn stronger(_: void, a: Line, b: Line) bool {
     return a.score > b.score;
 }
 
-pub fn analyze(io: Io, b: *const Board, budget: Io.Duration, max_depth: usize, out: *Lines) Io.Cancelable!void {
+pub const Error = error{TooComplex} || Io.Cancelable;
+
+pub fn analyze(io: Io, b: *const Board, budget: Io.Duration, max_depth: usize, out: *Lines) Error!void {
     var list: chess.MoveList = .{};
     b.legalMoves(&list);
     order(b, &list);
@@ -266,7 +269,7 @@ pub fn analyze(io: Io, b: *const Board, budget: Io.Duration, max_depth: usize, o
             const floor = @max(-infinity, best -| margin);
             const score = -s.negamax(&b.apply(line.move), depth - 1, 1, -infinity, -floor);
             if (s.canceled) return error.Canceled;
-            if (s.stopped) return;
+            if (s.stopped) return if (out.depth == 0) error.TooComplex;
             best = @max(best, score);
             scratch[i] = .{ .move = line.move, .score = score, .exact = score > floor, .pv_len = s.pv_len[1] + 1 };
             scratch[i].pv[0] = line.move;
@@ -280,12 +283,6 @@ pub fn analyze(io: Io, b: *const Board, budget: Io.Duration, max_depth: usize, o
 }
 
 pub const margin = 400;
-
-test "only moves near the best have exact scores" {
-    const lines = try testAnalyze("k7/8/8/3q4/8/8/8/K2R4 w - - 0 1", 3);
-    try std.testing.expect(lines.items[0].exact);
-    try std.testing.expect(!lines.items[lines.len - 1].exact);
-}
 
 fn testAnalyze(fen: []const u8, depth: usize) !Lines {
     const b = try Board.parseFen(fen);
@@ -302,6 +299,21 @@ test "finds forced mates" {
     const two = try testAnalyze("kbK5/pp6/1P6/8/8/8/8/R7 w - - 0 1", 4);
     try std.testing.expectEqual(@as(?i32, 2), two.items[0].mateIn());
     try std.testing.expectEqual(@as(chess.Square, 40), two.items[0].move.to);
+
+    const last_chance = try testAnalyze("6k1/5ppp/8/8/8/8/8/R6K w - - 99 80", 3);
+    try std.testing.expectEqual(@as(?i32, 1), last_chance.items[0].mateIn());
+}
+
+test "a capture that gives check is answered with every legal reply" {
+    const lines = try testAnalyze("3r2k1/5ppp/8/8/8/8/3R4/3R3K w - - 0 1", 1);
+    try std.testing.expectEqual(@as(chess.Square, 59), lines.items[0].move.to);
+    try std.testing.expectEqual(@as(?i32, 1), lines.items[0].mateIn());
+}
+
+test "running out of time before any answer is an error" {
+    var lines: Lines = .{};
+    const busy = try Board.parseFen("r1b1k1nr/ppp1qppp/2n5/1N2p3/1b1P4/5N2/PPP1BPPP/R1BQ1RK1 w kq - 1 8");
+    try std.testing.expectError(error.TooComplex, analyze(std.testing.io, &busy, .fromNanoseconds(-1), 3, &lines));
 }
 
 test "sees that it is getting mated" {
@@ -312,6 +324,8 @@ test "sees that it is getting mated" {
 test "wins a hanging queen and does not grab a defended pawn" {
     const hanging = try testAnalyze("k7/8/8/3q4/8/8/8/K2R4 w - - 0 1", 3);
     try std.testing.expectEqual(@as(chess.Square, 35), hanging.items[0].move.to);
+    try std.testing.expect(hanging.items[0].exact);
+    try std.testing.expect(!hanging.items[hanging.len - 1].exact);
     const defended = try testAnalyze("k7/8/2p5/3p4/8/8/8/K2Q4 w - - 0 1", 3);
     try std.testing.expect(defended.items[0].move.to != 35);
 }

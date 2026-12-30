@@ -167,10 +167,6 @@ pub fn materialSwing(b: *const Board, line: *const search.Line) i32 {
     return (search.material(&at, us) - search.material(&at, us.other())) - (search.material(b, us) - search.material(b, us.other()));
 }
 
-fn kindName(k: chess.Kind) []const u8 {
-    return @tagName(k);
-}
-
 pub fn describe(b: *const Board, line: *const search.Line, w: *Writer) Writer.Error!void {
     const m = line.move;
     const us = b.turn;
@@ -182,9 +178,9 @@ pub fn describe(b: *const Board, line: *const search.Line, w: *Writer) Writer.Er
     if (b.isCastle(m)) {
         try w.writeAll("Castles, moving the king to safety");
     } else {
-        try w.print("Moves the {s} from {s} to {s}", .{ kindName(piece.kind), &from, &to });
-        if (b.captured(m)) |victim| try w.print(", capturing a {s}", .{kindName(victim)});
-        if (m.promo) |k| try w.print(", promoting to a {s}", .{kindName(k)});
+        try w.print("Moves the {s} from {s} to {s}", .{ @tagName(piece.kind), &from, &to });
+        if (b.captured(m)) |victim| try w.print(", capturing a {s}", .{@tagName(victim)});
+        if (m.promo) |k| try w.print(", promoting to a {s}", .{@tagName(k)});
     }
     try w.writeAll(". ");
 
@@ -208,7 +204,7 @@ pub fn describe(b: *const Board, line: *const search.Line, w: *Writer) Writer.Er
     const minor = piece.kind == .pawn or piece.kind == .knight;
     const centre = minor and (m.to == 27 or m.to == 28 or m.to == 35 or m.to == 36);
     if (centre) try w.writeAll("Takes space in the centre. ");
-    if (piece.kind == .king and !b.isCastle(m) and @as(u4, @bitCast(b.castling)) != 0 and !b.inCheck(us))
+    if (!b.isCastle(m) and b.canCastle(us) and !next.canCastle(us))
         try w.writeAll("Gives up the right to castle. ");
     if (b.attacked(m.from, us.other()) and !next.attacked(m.to, us.other())) try w.writeAll("Moves the piece out of danger. ");
 }
@@ -257,4 +253,23 @@ test "coach prompt names the mate and the line" {
     const body = try coachRequest(arena, "m", &b, list);
     try std.testing.expect(std.mem.indexOf(u8, body, "Best move: Ra8#") != null);
     try std.testing.expect(std.mem.indexOf(u8, body, "Line: White Ra8#") != null);
+}
+
+test "only the side that had castling rights can give them up" {
+    var state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer state.deinit();
+    const cases = .{
+        .{ "4k2r/8/8/8/8/8/8/4K3 w k - 0 1", false },
+        .{ "4k3/8/8/8/8/8/8/4K2R w K - 0 1", true },
+        .{ "4k2r/8/8/8/8/8/8/4K3 b k - 0 1", true },
+        .{ "4k3/8/8/8/8/8/8/4K2R b K - 0 1", false },
+    };
+    inline for (cases) |c| {
+        const b = try Board.parseFen(c[0]);
+        const king = b.kingSquare(b.turn).?;
+        const line: search.Line = .{ .move = .{ .from = king, .to = king - 1 }, .exact = true };
+        var facts: Writer.Allocating = .init(state.allocator());
+        try describe(&b, &line, &facts.writer);
+        try std.testing.expectEqual(c[1], std.mem.indexOf(u8, facts.written(), "right to castle") != null);
+    }
 }

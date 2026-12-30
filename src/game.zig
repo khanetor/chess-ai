@@ -98,6 +98,7 @@ pub const Game = struct {
     pub fn init(gpa: Allocator, start: Board, control: TimeControl) Allocator.Error!Game {
         var g: Game = .{ .clock = .init(control) };
         try g.positions.append(gpa, start);
+        g.positions.items[0].dropUselessEnPassant();
         g.result = g.judge();
         return g;
     }
@@ -123,13 +124,7 @@ pub const Game = struct {
         record.san_len = before.san(move, &record.san).len;
 
         var after = before.apply(move);
-        if (after.ep) |ep| {
-            var replies: chess.MoveList = .{};
-            after.legalMoves(&replies);
-            for (replies.slice()) |r| {
-                if (r.to == ep and after.squares[r.from].?.kind == .pawn) break;
-            } else after.ep = null;
-        }
+        after.dropUselessEnPassant();
         try g.positions.ensureUnusedCapacity(gpa, 1);
         try g.played.ensureUnusedCapacity(gpa, 1);
         g.positions.appendAssumeCapacity(after);
@@ -212,6 +207,16 @@ test "threefold repetition" {
     var g = try testGame(chess.start_fen, time_controls[0]);
     defer g.deinit(std.testing.allocator);
     for (0..2) |_| for ([_]*const [4]u8{ "g1f3", "g8f6", "f3g1", "f6g8" }) |m| {
+        try std.testing.expect(g.result == null);
+        try g.play(std.testing.allocator, testMove(m));
+    };
+    try std.testing.expectEqual(Ending.repetition, g.result.?.ending);
+}
+
+test "an imported position with a useless en passant square still counts as repeated" {
+    var g = try testGame("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1", time_controls[0]);
+    defer g.deinit(std.testing.allocator);
+    for (0..2) |_| for ([_]*const [4]u8{ "g8f6", "g1f3", "f6g8", "f3g1" }) |m| {
         try std.testing.expect(g.result == null);
         try g.play(std.testing.allocator, testMove(m));
     };

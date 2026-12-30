@@ -230,6 +230,20 @@ pub const Board = struct {
         return p.color == color and p.kind == kind;
     }
 
+    pub fn canCastle(b: *const Board, color: Color) bool {
+        return if (color == .white) b.castling.wk or b.castling.wq else b.castling.bk or b.castling.bq;
+    }
+
+    pub fn dropUselessEnPassant(b: *Board) void {
+        const ep = b.ep orelse return;
+        var replies: MoveList = .{};
+        b.legalMoves(&replies);
+        for (replies.slice()) |r| {
+            if (r.to == ep and b.squares[r.from].?.kind == .pawn) return;
+        }
+        b.ep = null;
+    }
+
     pub fn dropImpossibleCastling(b: *Board) void {
         const wk = b.isPiece(4, .white, .king);
         const bk = b.isPiece(60, .black, .king);
@@ -274,36 +288,26 @@ pub const Board = struct {
     }
 
     pub fn attacked(b: *const Board, s: Square, by: Color) bool {
-        return b.attackers(s, by, 1) > 0;
-    }
-
-    pub fn attackers(b: *const Board, s: Square, by: Color, limit: usize) usize {
-        var n: usize = 0;
         const back: i8 = if (by == .white) -1 else 1;
         for ([_]i8{ -1, 1 }) |df| {
-            if (offset(s, .{ df, back })) |o| if (b.isPiece(o, by, .pawn)) {
-                n += 1;
-            };
+            if (offset(s, .{ df, back })) |o| if (b.isPiece(o, by, .pawn)) return true;
         }
         for (knight_steps) |step| {
-            if (offset(s, step)) |o| if (b.isPiece(o, by, .knight)) {
-                n += 1;
-            };
+            if (offset(s, step)) |o| if (b.isPiece(o, by, .knight)) return true;
         }
         for (all_steps, 0..) |step, i| {
-            if (n >= limit) return n;
-            const slider: Kind = if (i < 4) .bishop else .rook;
+            const slider: Kind = if (i < diagonal_steps.len) .bishop else .rook;
             var at = offset(s, step);
             var first = true;
             while (at) |o| : (at = offset(o, step)) {
                 if (b.squares[o]) |p| {
-                    if (p.color == by and (p.kind == .queen or p.kind == slider or (first and p.kind == .king))) n += 1;
+                    if (p.color == by and (p.kind == .queen or p.kind == slider or (first and p.kind == .king))) return true;
                     break;
                 }
                 first = false;
             }
         }
-        return n;
+        return false;
     }
 
     fn pseudoMoves(b: *const Board, list: *MoveList, captures_only: bool) void {
