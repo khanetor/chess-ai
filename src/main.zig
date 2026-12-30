@@ -4,7 +4,7 @@ const ui = @import("ui.zig");
 const App = @import("app.zig").App;
 
 pub fn main(init: std.process.Init) !void {
-    rl.setTraceLogLevel(.warning);
+    rl.setTraceLogLevel(.err);
     rl.setConfigFlags(.{ .window_resizable = true, .msaa_4x_hint = true, .vsync_hint = true, .window_highdpi = true });
     rl.initWindow(ui.width, ui.height, "Chess AI");
     defer rl.closeWindow();

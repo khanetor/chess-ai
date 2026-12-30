@@ -1,0 +1,77 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            name: chess-ai-macos-arm64
+          - os: windows-2025
+            name: chess-ai-windows-x86_64
+          - os: ubuntu-24.04
+            name: chess-ai-linux-x86_64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
+        with:
+          version: 0.17.1
+      - name: Install Linux libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libx11-dev libxrandr-dev libxinerama-dev libxi-dev libxcursor-dev libgl1-mesa-dev
+      - name: Test
+        run: zig build test --summary all
+      - name: Package for macOS
+        if: runner.os == 'macOS'
+        run: ./packaging/macos.sh "$(sed -n 's/.*\.version = "\(.*\)".*/\1/p' build.zig.zon)"
+      - name: Package for Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          zig build "-Dtarget=x86_64-windows-gnu" "-Dcpu=baseline" "-Doptimize=safe"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory dist | Out-Null
+          Compress-Archive -Path zig-out/bin/chess-ai.exe, LICENSE, assets/OFL-LilitaOne.txt, assets/OFL-Nunito.txt -DestinationPath dist/${{ matrix.name }}.zip
+      - name: Package for Linux
+        if: runner.os == 'Linux'
+        run: |
+          zig build -Dcpu=baseline -Doptimize=safe
+          mkdir -p dist/${{ matrix.name }}
+          cp zig-out/bin/chess-ai LICENSE assets/OFL-*.txt dist/${{ matrix.name }}/
+          tar -C dist -czf dist/${{ matrix.name }}.tar.gz ${{ matrix.name }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.name }}
+          path: |
+            dist/*.zip
+            dist/*.tar.gz
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "Chess AI $GITHUB_REF_NAME" --generate-notes

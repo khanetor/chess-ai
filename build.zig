@@ -23,6 +23,10 @@ pub fn build(b: *std.Build) void {
     for ([_][]const u8{ "LilitaOne-Regular.ttf", "Nunito-ExtraBold.ttf", "pieces.png" }) |name| {
         exe.root_module.addAnonymousImport(name, .{ .root_source_file = b.path(b.fmt("assets/{s}", .{name})) });
     }
+    if (b.option([]const u8, "macos-sdk", "SDK path, needed when targeting an older macOS")) |sdk| {
+        exe.root_module.addSystemFrameworkPath(.{ .cwd_relative = b.fmt("{s}/System/Library/Frameworks", .{sdk}) });
+        exe.root_module.addLibraryPath(.{ .cwd_relative = b.fmt("{s}/usr/lib", .{sdk}) });
+    }
     if (target.result.os.tag == .windows and optimize != .debug) exe.subsystem = .windows;
     exe.root_module.linkLibrary(raylib_dep.artifact("raylib"));
     b.installArtifact(exe);
