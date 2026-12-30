@@ -90,22 +90,21 @@ pub const Played = struct {
 };
 
 pub const Game = struct {
-    gpa: Allocator,
     positions: std.ArrayList(Board) = .empty,
     played: std.ArrayList(Played) = .empty,
     clock: ?Clock = null,
     result: ?Result = null,
 
-    pub fn init(gpa: Allocator, start: Board, control: TimeControl) !Game {
-        var g: Game = .{ .gpa = gpa, .clock = .init(control) };
+    pub fn init(gpa: Allocator, start: Board, control: TimeControl) Allocator.Error!Game {
+        var g: Game = .{ .clock = .init(control) };
         try g.positions.append(gpa, start);
         g.result = g.judge();
         return g;
     }
 
-    pub fn deinit(g: *Game) void {
-        g.positions.deinit(g.gpa);
-        g.played.deinit(g.gpa);
+    pub fn deinit(g: *Game, gpa: Allocator) void {
+        g.positions.deinit(gpa);
+        g.played.deinit(gpa);
     }
 
     pub fn board(g: *const Game) *const Board {
@@ -117,7 +116,7 @@ pub const Game = struct {
         return p.move;
     }
 
-    pub fn play(g: *Game, move: Move) !void {
+    pub fn play(g: *Game, gpa: Allocator, move: Move) Allocator.Error!void {
         std.debug.assert(g.result == null);
         const before = g.board().*;
         var record: Played = .{ .move = move, .san = undefined, .san_len = 0 };
@@ -131,8 +130,8 @@ pub const Game = struct {
                 if (r.to == ep and after.squares[r.from].?.kind == .pawn) break;
             } else after.ep = null;
         }
-        try g.positions.ensureUnusedCapacity(g.gpa, 1);
-        try g.played.ensureUnusedCapacity(g.gpa, 1);
+        try g.positions.ensureUnusedCapacity(gpa, 1);
+        try g.played.ensureUnusedCapacity(gpa, 1);
         g.positions.appendAssumeCapacity(after);
         g.played.appendAssumeCapacity(record);
         if (g.clock) |*c| c.seconds[@backingInt(before.turn)] += c.increment;
@@ -200,8 +199,8 @@ fn testMove(text: *const [4]u8) Move {
 
 test "fool's mate ends the game and undo resumes it" {
     var g = try testGame(chess.start_fen, time_controls[0]);
-    defer g.deinit();
-    for ([_]*const [4]u8{ "f2f3", "e7e5", "g2g4", "d8h4" }) |m| try g.play(testMove(m));
+    defer g.deinit(std.testing.allocator);
+    for ([_]*const [4]u8{ "f2f3", "e7e5", "g2g4", "d8h4" }) |m| try g.play(std.testing.allocator, testMove(m));
     try std.testing.expectEqual(Result{ .winner = .black, .ending = .checkmate }, g.result.?);
     try std.testing.expectEqualStrings("Qh4#", g.played.items[3].name());
     g.undo();
@@ -211,30 +210,30 @@ test "fool's mate ends the game and undo resumes it" {
 
 test "threefold repetition" {
     var g = try testGame(chess.start_fen, time_controls[0]);
-    defer g.deinit();
+    defer g.deinit(std.testing.allocator);
     for (0..2) |_| for ([_]*const [4]u8{ "g1f3", "g8f6", "f3g1", "f6g8" }) |m| {
         try std.testing.expect(g.result == null);
-        try g.play(testMove(m));
+        try g.play(std.testing.allocator, testMove(m));
     };
     try std.testing.expectEqual(Ending.repetition, g.result.?.ending);
 }
 
 test "stalemate and fifty moves" {
     var stale = try testGame("k7/8/1Q6/8/8/8/8/K7 b - - 0 1", time_controls[0]);
-    defer stale.deinit();
+    defer stale.deinit(std.testing.allocator);
     try std.testing.expectEqual(Ending.stalemate, stale.result.?.ending);
 
     var fifty = try testGame("k7/8/8/8/8/8/8/KR6 w - - 99 80", time_controls[0]);
-    defer fifty.deinit();
-    try fifty.play(testMove("b1b2"));
+    defer fifty.deinit(std.testing.allocator);
+    try fifty.play(std.testing.allocator, testMove("b1b2"));
     try std.testing.expectEqual(Ending.fifty_moves, fifty.result.?.ending);
 }
 
 test "clock runs for the side to move, adds increment and flags" {
     var g = try testGame(chess.start_fen, time_controls[2]);
-    defer g.deinit();
+    defer g.deinit(std.testing.allocator);
     g.tick(10);
-    try g.play(testMove("e2e4"));
+    try g.play(std.testing.allocator, testMove("e2e4"));
     try std.testing.expectEqual([2]f64{ 172, 180 }, g.clock.?.seconds);
     g.tick(200);
     try std.testing.expectEqual(Result{ .winner = .white, .ending = .timeout }, g.result.?);
@@ -242,7 +241,7 @@ test "clock runs for the side to move, adds increment and flags" {
 
 test "running out of time against a lone king is a draw" {
     var g = try testGame("k7/8/8/8/8/8/8/KR6 w - - 0 1", time_controls[1]);
-    defer g.deinit();
+    defer g.deinit(std.testing.allocator);
     g.tick(61);
     try std.testing.expectEqual(Result{ .winner = null, .ending = .timeout_draw }, g.result.?);
 }
@@ -254,4 +253,21 @@ test "clock text" {
     try std.testing.expectEqualStrings("0:59", Clock.format(58.2, &buf));
     try std.testing.expectEqualStrings("9.5", Clock.format(9.5, &buf));
     try std.testing.expectEqualStrings("0.0", Clock.format(0, &buf));
+}
+
+test "running out of memory leaks nothing and keeps the game intact" {
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, struct {
+        fn run(gpa: Allocator) !void {
+            var g: Game = try .init(gpa, .initial, time_controls[2]);
+            defer g.deinit(gpa);
+            for ([_]*const [4]u8{ "e2e4", "e7e5", "g1f3", "b8c6", "f1c4" }) |m| {
+                const before = g.positions.items.len;
+                g.play(gpa, testMove(m)) catch |err| {
+                    try std.testing.expectEqual(before, g.positions.items.len);
+                    try std.testing.expectEqual(before - 1, g.played.items.len);
+                    return err;
+                };
+            }
+        }
+    }.run, .{});
 }

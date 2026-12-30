@@ -33,6 +33,12 @@ pub const Input = struct {
     right: bool = false,
     wheel: f32 = 0,
     dt: f32 = 0,
+    typed: []const u8 = "",
+    erase: bool = false,
+    clear: bool = false,
+    paste: bool = false,
+    next: bool = false,
+    done: bool = false,
 };
 
 pub var input: Input = .{};
@@ -244,6 +250,29 @@ pub fn button(r: Rect, label: []const u8, skin: Skin, usable: bool) bool {
     const size = @min(44, r.height * 0.5) * p.box.width / r.width;
     titleFit(label, p.box.x + p.box.width / 2, p.box.y + (p.box.height - 7 - size) / 2, size, p.box.width - 20, white, .center);
     return p.clicked;
+}
+
+pub fn clipboard() ?[]const u8 {
+    const text: ?[*:0]const u8 = rl.cdef.GetClipboardText();
+    return std.mem.span(text orelse return null);
+}
+
+pub fn field(r: Rect, shown: []const u8, placeholder: []const u8, focused: bool) bool {
+    if (focused) rounded(grow(r, 7), 19, gold);
+    pit(r);
+    const size = r.height * 0.46;
+    const y = r.y + (r.height - size * 1.2) / 2;
+    if (shown.len == 0 and !focused) {
+        body(placeholder, r.x + 16, y, size, cream.fade(0.5));
+    } else {
+        scissor(rect(r.x + 10, r.y, r.width - 20, r.height));
+        defer rl.endScissorMode();
+        const w = measure(body_font, shown, size);
+        const shift = if (focused) @max(0, w - (r.width - 40)) else 0;
+        body(shown, r.x + 16 - shift, y, size, white);
+        if (focused and @mod(time, 1) < 0.55) rl.drawRectangleRec(rect(r.x + 18 + w - shift, r.y + 10, 3, r.height - 20), gold);
+    }
+    return hovered(r) and input.pressed;
 }
 
 pub fn piece(p: chess.Piece, cx: f32, foot: f32, size: f32, squash: f32) void {
