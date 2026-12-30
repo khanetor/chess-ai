@@ -15,12 +15,14 @@ Get the latest build from [Releases](https://github.com/khanetor/chess-ai/releas
 ## Modes
 
 - **2 Players**: share one board, with or without a chess clock. Presets run from 1 + 0 bullet to 90 + 30 classical, as minutes plus seconds added per move.
-- **VS AI**: play against a local decision model.
-- **Practice**: place any pieces or paste a FEN, then solve the position. HINT shows what to play, EXPLAIN tells you why.
+- **VS AI**: play against a decision model.
+- **Practice**: place any pieces or paste a FEN, then solve the position. You move both sides. HINT shows what to play, EXPLAIN tells you why.
+
+Move by dragging or by tapping a piece and then a square. To castle, move the king two squares or onto the rook.
 
 ## AI models
 
-The AI runs on your computer through [Ollama](https://ollama.com). Two-player games do not need it.
+Two-player games need no AI. For the rest, the simplest way is [Ollama](https://ollama.com) 0.40.9 or newer on the same computer:
 
 ```sh
 ollama pull tev1
@@ -29,18 +31,47 @@ ollama pull muse-glimmer
 
 | Role | Works with | Used for |
 | - | - | - |
-| AI player and HINT | Decision models such as `tev1`, `d3`, `d1` | Rating candidate moves |
+| AI player and HINT | System One decision models such as `tev1`, `d3`, `d1` | Rating candidate moves |
 | Coach | Language models such as `muse-glimmer`, `qwen4` | Explaining the position in words |
 
-The game lists every suitable model you have installed. Tap the model name in the menu to switch.
+### AI settings
+
+Choose **AI SETTINGS** in the menu to use another server. Enter its address, and an API token if it needs one, then press Enter. The game finds the models by itself, so you only pick one from the list.
+
+- It finds models on Ollama, on `https://ollama.com`, and on other servers that offer the System One API. Playing through a paid server has not been tested yet.
+- If a server has no language models, the coach uses the Ollama on your own computer.
+- The settings are saved in `chess-ai/settings.json` in your user's settings folder. The token is stored there as plain text, readable only by your user account on macOS and Linux.
+- The token is cleared when you switch to a different server, so it is never sent to the wrong one.
+- The game sends the server only the position and the candidate moves.
 
 ### How the AI picks a move
 
-1. A small built-in search finds the eight most promising legal moves and works out hard facts for each, such as "wins 3 points" or "mate in 2".
-2. The decision model rates each move from those facts.
+1. A built-in search looks a few moves ahead for 0.8 seconds. It keeps up to eight moves that are within one pawn of the best one, and notes what each leads to, such as "wins 3 points" or "mate in 2".
+2. The decision model rates each of those moves.
 3. The highest rated move is played.
 
-The coach gets the same facts, because language models often invent chess moves when left on their own.
+The coach does its own two-second search, which also covers weaker moves so it can explain why they fail. Language models often invent chess moves, so it is told to use only what the search found. It can still get details wrong, especially with a small model.
+
+### How well it plays
+
+The AI beats [Stockfish 19](https://stockfishchess.org) held back to a 1320 rating and mostly loses to it at 1700, so its level is somewhere in between. Stockfish had 0.1 seconds per move. A win counts 1 point and a draw half a point.
+
+| Who picks the move | Against 1320 | Against 1700 | Average loss per move, against 1320 |
+| - | - | - | - |
+| `d1:3b` | 6 of 6 | 1.5 of 6 | 0.6 pawns |
+| `tev1:4b` | 5 of 6 | not tested | 0.6 pawns |
+| `d3:4b` | 4.5 of 6 | not tested | 0.5 pawns |
+| Search only, always its top move | 10 of 10 | 5 of 6 | 0.3 pawns |
+| Random move from the same shortlist | 5 of 10 | not tested | 0.6 pawns |
+
+- **The models make the AI varied, not stronger.** Without a model, the search alone plays better. The models do beat random picks, so their judgement counts.
+- **The three models are too close to rank** with so few games. `d1` is the fastest at about 2 seconds per move. `d3` and `tev1` took about 5 seconds. Other programs were using the computer during the tests, so yours may be faster.
+- **Strengths:** it punishes blunders, wins material with simple tactics and can finish a won game.
+- **Weaknesses:** it has no opening knowledge or long-term plan, and 4 to 8 of every 100 moves lose two pawns or more.
+
+We also played a full game by hand with a 15 + 10 clock. The AI won a knight after a careless fork attempt, then the queen, and White resigned on move 26. Castling, checks, the clock and resigning worked as they should in that game. Promotion, en passant and losing on time were checked separately.
+
+With `muse-glimmer-1.5:30b`, the coach explained a mate in two correctly in about 16 seconds, including loading the model. It made one small mistake about which pawn the rook attacked.
 
 ## Rules
 
