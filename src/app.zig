@@ -375,12 +375,10 @@ pub const App = struct {
 
     fn lostPieces(a: *const App, color: Color) [6]usize {
         var count: [6]usize = @splat(0);
-        for (a.game.positions.items[0].squares) |s| if (s) |p| {
-            if (p.color == color) count[@backingInt(p.kind)] += 1;
-        };
-        for (a.game.board().squares) |s| if (s) |p| {
-            if (p.color == color) count[@backingInt(p.kind)] -|= 1;
-        };
+        for (a.game.played.items, a.game.positions.items[0..a.game.played.items.len]) |p, *before| {
+            if (before.turn == color) continue;
+            if (before.captured(p.move)) |k| count[@backingInt(k)] += 1;
+        }
         return count;
     }
 
@@ -465,7 +463,7 @@ pub const App = struct {
         ui.panel(rect(side_x, 14, side_w, 770));
         const b = a.game.board();
         var buf: [64]u8 = undefined;
-        const heading = if (a.game.result != null) "SOLVED?" else std.fmt.bufPrint(&buf, "{s} TO MOVE", .{if (b.turn == .white) "WHITE" else "BLACK"}) catch "";
+        const heading = if (a.game.result != null) "GAME OVER" else std.fmt.bufPrint(&buf, "{s} TO MOVE", .{if (b.turn == .white) "WHITE" else "BLACK"}) catch "";
         ui.title(heading, side_x + side_w / 2, 24, 36, ui.white, .center);
 
         const live = a.game.result == null;

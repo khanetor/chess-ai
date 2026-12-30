@@ -36,9 +36,10 @@ fn outcome(arena: Allocator, b: *const Board, line: *const search.Line) Allocato
         if (n > 0) return std.fmt.allocPrint(arena, "Mate in {d}", .{n});
         return std.fmt.allocPrint(arena, "Mated in {d}", .{-n});
     }
-    const swing = @divTrunc(materialSwing(b, line) + @as(i32, if (materialSwing(b, line) < 0) -50 else 50), 100);
-    if (swing == 0) return "Level";
-    return std.fmt.allocPrint(arena, "{s} {d} pts", .{ if (swing > 0) "Wins" else "Loses", @abs(swing) });
+    const swing = materialSwing(b, line);
+    const points = (@abs(swing) + 50) / 100;
+    if (points == 0) return "Level";
+    return std.fmt.allocPrint(arena, "{s} {d} {s}", .{ if (swing > 0) "Wins" else "Loses", points, if (points == 1) "pt" else "pts" });
 }
 
 const levels = [_][]const u8{
@@ -188,10 +189,9 @@ pub fn describe(b: *const Board, line: *const search.Line, w: *Writer) Writer.Er
     if (next.inCheck(next.turn)) try w.writeAll("Gives check. ");
 
     const swing = materialSwing(b, line);
-    if (swing >= 80) {
-        try w.print("Wins about {d} points of material. ", .{@divTrunc(swing + 50, 100)});
-    } else if (swing <= -80) {
-        try w.print("Loses about {d} points of material. ", .{@divTrunc(-swing + 50, 100)});
+    if (@abs(swing) >= 50) {
+        const points = (@abs(swing) + 50) / 100;
+        try w.print("{s} about {d} {s} of material. ", .{ if (swing > 0) "Wins" else "Loses", points, if (points == 1) "point" else "points" });
     } else try w.writeAll("Keeps material even. ");
 
     const home: u3 = if (us == .white) 0 else 7;
