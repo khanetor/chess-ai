@@ -67,4 +67,4 @@ Set the version in `build.zig.zon`, then push a matching tag such as `v0.1.0`. G
 
 ## License
 
-The code and artwork are under [AGPL-3.0](LICENSE). The fonts, Lilita One and Nunito, are under the SIL Open Font License in [assets](assets).
+The code and artwork are under [GPL-3.0](LICENSE). The fonts, Lilita One and Nunito, are under the SIL Open Font License in [assets](assets).
