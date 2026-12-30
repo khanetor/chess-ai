@@ -66,7 +66,7 @@ pub const Settings = struct {
         defer parsed.deinit();
         return .{
             .url = try .from(parsed.value.url),
-            .token = try .from(parsed.value.token),
+            .token = if (builtin.os.tag == .windows) .{} else try .from(parsed.value.token),
             .brain = try .from(parsed.value.brain),
             .coach = try .from(parsed.value.coach),
         };
@@ -77,7 +77,7 @@ pub const Settings = struct {
         var w: Io.Writer = .fixed(&buf);
         try std.json.Stringify.value(Stored{
             .url = s.url.get(),
-            .token = s.token.get(),
+            .token = if (builtin.os.tag == .windows) "" else s.token.get(),
             .brain = s.brain.get(),
             .coach = s.coach.get(),
         }, .{ .whitespace = .indent_2 }, &w);
@@ -115,7 +115,12 @@ test "settings survive a save and stay private" {
     try s.write(io, tmp.dir);
     const loaded = try Settings.read(std.testing.allocator, io, tmp.dir);
     try std.testing.expectEqualStrings("https://example.com", loaded.url.get());
-    try std.testing.expectEqualStrings("se\"cret", loaded.token.get());
+    try std.testing.expectEqualStrings(if (builtin.os.tag == .windows) "" else "se\"cret", loaded.token.get());
+    if (builtin.os.tag == .windows) {
+        var buf: [8192]u8 = undefined;
+        const contents = try tmp.dir.readFile(io, file_name, &buf);
+        try std.testing.expect(std.mem.indexOf(u8, contents, "cret") == null);
+    }
     try std.testing.expectEqualStrings("tev1:4b", loaded.brain.get());
     try std.testing.expectEqualStrings("", loaded.coach.get());
     if (builtin.os.tag != .windows) {

@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const rl = @import("raylib");
 const ui = @import("ui.zig");
 const settings = @import("settings.zig");
@@ -35,7 +36,7 @@ pub const SettingsScreen = struct {
         if (c.server(.brain).exposesToken())
             ui.body("Careful: this http:// address sends your token unencrypted. Use https:// if you can.", 124, 342, 18, ui.gold)
         else
-            ui.body("Only if the server needs one. It is saved as plain text in your user folder.", 124, 342, 18, ui.cream);
+            ui.body(if (builtin.os.tag == .windows) "The token is kept only until you quit the game." else "Only if the server needs one. It is saved as plain text in your user folder.", 124, 342, 18, ui.cream);
 
         const changed = switch (s.focus) {
             .none => false,

@@ -40,7 +40,7 @@ Choose **AI SETTINGS** in the menu to use another server. Enter its address, and
 
 - It finds models on Ollama, on `https://ollama.com`, and on other servers that offer the System One API. Playing through a paid server has not been tested yet.
 - If a server has no language models, the coach uses the Ollama on your own computer.
-- The settings are saved in `chess-ai/settings.json` in your user's settings folder. The token is stored there as plain text, readable only by your user account on macOS and Linux.
+- The settings are saved in `chess-ai/settings.json` in your user's settings folder. On macOS and Linux the token is stored there as plain text with owner-only permissions. On Windows it is kept in memory only; enter it again after restarting the game. If you used a token with an earlier Windows build, rotate it and save settings again to remove the old copy.
 - The token is cleared when you switch to a different server, so it is never sent to the wrong one.
 - The game sends the server only the position and the candidate moves.
 
@@ -54,7 +54,7 @@ The coach does its own two-second search, which also covers weaker moves so it c
 
 ### How well it plays
 
-The AI beats [Stockfish 19](https://stockfishchess.org) held back to a 1320 rating and mostly loses to it at 1700, so its level is somewhere in between. Stockfish had 0.1 seconds per move. A win counts 1 point and a draw half a point.
+All three decision models scored above 50% against [Stockfish 19](https://stockfishchess.org) set to 1320. Only `d1` was tested at 1700, where it mostly lost. These are small benchmark samples, not an Elo rating for the game. Stockfish had 0.1 seconds per move. A win counts 1 point and a draw half a point.
 
 | Who picks the move | Against 1320 | Against 1700 | Average loss per move, against 1320 |
 | - | - | - | - |
@@ -65,7 +65,7 @@ The AI beats [Stockfish 19](https://stockfishchess.org) held back to a 1320 rati
 | Random move from the same shortlist | 5 of 10 | not tested | 0.6 pawns |
 
 - **The models make the AI varied, not stronger.** Without a model, the search alone plays better. The models do beat random picks, so their judgement counts.
-- **The three models are too close to rank** with so few games. `d1` is the fastest at about 2 seconds per move. `d3` and `tev1` took about 5 seconds. Other programs were using the computer during the tests, so yours may be faster.
+- **The three models are too close to rank** with so few games. `d1` is the fastest at about 2 seconds per move. `d3` and `tev1` took about 5 seconds. `tev1` sometimes used more than 20 GB in Ollama and stalled under memory pressure. Other programs were using the computer during the tests, so timings will vary.
 - **Strengths:** it punishes blunders, wins material with simple tactics and can finish a won game.
 - **Weaknesses:** it has no opening knowledge or long-term plan, and 4 to 8 of every 100 moves lose two pawns or more.
 
