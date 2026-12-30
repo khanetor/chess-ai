@@ -127,6 +127,7 @@ pub fn material(b: *const Board, color: chess.Color) i32 {
 pub const Line = struct {
     move: Move,
     score: i32 = 0,
+    exact: bool = false,
     pv: [max_ply]Move = undefined,
     pv_len: usize = 0,
 
@@ -267,7 +268,7 @@ pub fn analyze(io: Io, b: *const Board, budget: Io.Duration, max_depth: usize, o
             if (s.canceled) return error.Canceled;
             if (s.stopped) return;
             best = @max(best, score);
-            scratch[i] = .{ .move = line.move, .score = score, .pv_len = s.pv_len[1] + 1 };
+            scratch[i] = .{ .move = line.move, .score = score, .exact = score > floor, .pv_len = s.pv_len[1] + 1 };
             scratch[i].pv[0] = line.move;
             @memcpy(scratch[i].pv[1..][0..s.pv_len[1]], s.pv[1][0..s.pv_len[1]]);
         }
@@ -279,6 +280,12 @@ pub fn analyze(io: Io, b: *const Board, budget: Io.Duration, max_depth: usize, o
 }
 
 pub const margin = 400;
+
+test "only moves near the best have exact scores" {
+    const lines = try testAnalyze("k7/8/8/3q4/8/8/8/K2R4 w - - 0 1", 3);
+    try std.testing.expect(lines.items[0].exact);
+    try std.testing.expect(!lines.items[lines.len - 1].exact);
+}
 
 fn testAnalyze(fen: []const u8, depth: usize) !Lines {
     const b = try Board.parseFen(fen);

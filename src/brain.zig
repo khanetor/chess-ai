@@ -15,8 +15,14 @@ pub const Candidate = struct {
     rating: ?f32 = null,
 };
 
-pub fn shortlist(arena: Allocator, b: *const Board, lines: *const search.Lines) Allocator.Error![]Candidate {
-    const out = try arena.alloc(Candidate, @min(lines.len, max_candidates));
+pub const playable = 100;
+
+pub fn shortlist(arena: Allocator, b: *const Board, lines: *const search.Lines, worst: i32) Allocator.Error![]Candidate {
+    var count: usize = 0;
+    for (lines.slice()) |*line| {
+        if (count < max_candidates and lines.items[0].score - line.score <= worst) count += 1;
+    }
+    const out = try arena.alloc(Candidate, count);
     for (out, lines.slice()[0..out.len]) |*c, *line| {
         var facts: Writer.Allocating = .init(arena);
         describe(b, line, &facts.writer) catch return error.OutOfMemory;
@@ -32,6 +38,7 @@ pub fn shortlist(arena: Allocator, b: *const Board, lines: *const search.Lines) 
 }
 
 fn outcome(arena: Allocator, b: *const Board, line: *const search.Line) Allocator.Error![]const u8 {
+    if (!line.exact) return "Weaker";
     if (line.mateIn()) |n| {
         if (n > 0) return std.fmt.allocPrint(arena, "Mate in {d}", .{n});
         return std.fmt.allocPrint(arena, "Mated in {d}", .{-n});
@@ -146,7 +153,7 @@ fn writeCoachPrompt(w: *Writer, b: *const Board, candidates: []const Candidate) 
 
 fn writeLine(w: *Writer, b: *const Board, line: *const search.Line) !void {
     var at = b.*;
-    for (line.pv[0..@min(line.pv_len, 6)]) |m| {
+    for (line.pv[0..if (line.exact) @min(line.pv_len, 6) else 1]) |m| {
         var buf: [12]u8 = undefined;
         try w.print("{s} {s}, ", .{ at.turn.name(), at.san(m, &buf) });
         at = at.apply(m);
@@ -181,6 +188,7 @@ pub fn describe(b: *const Board, line: *const search.Line, w: *Writer) Writer.Er
     }
     try w.writeAll(". ");
 
+    if (!line.exact) return w.writeAll("Much weaker than the best move.");
     if (line.mateIn()) |n| {
         if (n == 1) return w.writeAll("This is checkmate and wins the game now.");
         if (n > 0) return w.print("This forces checkmate in {d} moves.", .{n});
@@ -197,7 +205,8 @@ pub fn describe(b: *const Board, line: *const search.Line, w: *Writer) Writer.Er
     const home: u3 = if (us == .white) 0 else 7;
     if ((piece.kind == .knight or piece.kind == .bishop) and chess.rankOf(m.from) == home and chess.rankOf(m.to) != home)
         try w.writeAll("Develops a new piece. ");
-    const centre = m.to == 27 or m.to == 28 or m.to == 35 or m.to == 36;
+    const minor = piece.kind == .pawn or piece.kind == .knight;
+    const centre = minor and (m.to == 27 or m.to == 28 or m.to == 35 or m.to == 36);
     if (centre) try w.writeAll("Takes space in the centre. ");
     if (piece.kind == .king and !b.isCastle(m) and @as(u4, @bitCast(b.castling)) != 0 and !b.inCheck(us))
         try w.writeAll("Gives up the right to castle. ");
@@ -207,7 +216,21 @@ pub fn describe(b: *const Board, line: *const search.Line, w: *Writer) Writer.Er
 fn testShortlist(arena: Allocator, b: *const Board) ![]Candidate {
     var lines: search.Lines = .{};
     try search.analyze(std.testing.io, b, .fromSeconds(60), 3, &lines);
-    return shortlist(arena, b, &lines);
+    return shortlist(arena, b, &lines, search.margin);
+}
+
+test "blunders are never offered" {
+    var state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer state.deinit();
+    const b = try Board.parseFen("r1b1kbnr/ppp2ppp/2nq4/1N2p3/3P4/5N2/PPP1BPPP/R1BQ1RK1 b kq - 1 8");
+    var lines: search.Lines = .{};
+    try search.analyze(std.testing.io, &b, .fromSeconds(60), 3, &lines);
+    const list = try shortlist(state.allocator(), &b, &lines, playable);
+    try std.testing.expect(list.len > 0);
+    for (list) |c| {
+        try std.testing.expect(c.line.exact);
+        try std.testing.expect(!std.mem.eql(u8, c.san, "Qxd4") and !std.mem.eql(u8, c.san, "Nxd4"));
+    }
 }
 
 test "ratings reorder the shortlist" {

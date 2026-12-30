@@ -161,14 +161,14 @@ pub const Task = struct {
         };
     }
 
-    fn analyze(t: *Task, arena: Allocator, io: Io, budget: Io.Duration) !void {
+    fn analyze(t: *Task, arena: Allocator, io: Io, budget: Io.Duration, worst: i32) !void {
         var lines: search.Lines = .{};
         try search.analyze(io, &t.board, budget, 12, &lines);
-        t.candidates = try brain.shortlist(arena, &t.board, &lines);
+        t.candidates = try brain.shortlist(arena, &t.board, &lines, worst);
     }
 
     fn rank(t: *Task, gpa: Allocator, arena: Allocator, io: Io) !void {
-        try t.analyze(arena, io, .fromMilliseconds(800));
+        try t.analyze(arena, io, .fromMilliseconds(800), brain.playable);
         if (t.candidates.len == 0) return;
         const reply = try request(gpa, arena, io, t.server, "/v1/systemone", try brain.ratingRequest(arena, t.model, &t.board, t.candidates));
         if (reply.status != .ok) return t.fail(arena, reply);
@@ -176,7 +176,7 @@ pub const Task = struct {
     }
 
     fn explain(t: *Task, gpa: Allocator, arena: Allocator, io: Io) !void {
-        try t.analyze(arena, io, .fromMilliseconds(2000));
+        try t.analyze(arena, io, .fromMilliseconds(2000), std.math.maxInt(i32));
         if (t.candidates.len == 0) return;
         const payload = try brain.coachRequest(arena, t.model, &t.board, t.candidates);
 
