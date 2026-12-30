@@ -52,11 +52,13 @@ pub const App = struct {
     pub fn init(gpa: Allocator, io: Io, env: *const std.process.Environ.Map) !App {
         var game: games.Game = try .init(gpa, .initial, games.time_controls[0]);
         errdefer game.deinit(gpa);
-        return .{
+        var a: App = .{
             .game = game,
             .setup = try .parseFen("4k3/8/8/8/8/8/8/4K3 w - - 0 1"),
             .ai = .open(gpa, io, env),
         };
+        if (a.ai.unreadable) a.say("Your saved AI settings could not be read");
+        return a;
     }
 
     pub fn deinit(a: *App, gpa: Allocator, io: Io) void {
@@ -74,12 +76,22 @@ pub const App = struct {
     }
 
     fn askBrain(a: *App, gpa: Allocator, io: Io) !void {
-        a.hint = try Task.start(gpa, io, a.ai.server(.brain), .rank, a.game.board().*, a.ai.model(.brain) orelse return);
+        const next = try Task.start(gpa, io, a.ai.server(.brain), .rank, a.game.board().*, a.ai.settings.brain.get());
+        if (a.hint) |old| old.destroy(gpa, io);
+        a.hint = next;
     }
 
     fn askCoach(a: *App, gpa: Allocator, io: Io) !void {
-        a.advice = try Task.start(gpa, io, a.ai.server(.coach), .explain, a.game.board().*, a.ai.model(.coach) orelse return);
+        const next = try Task.start(gpa, io, a.ai.server(.coach), .explain, a.game.board().*, a.ai.settings.coach.get());
+        if (a.advice) |old| old.destroy(gpa, io);
+        a.advice = next;
         a.text_scroll = 0;
+    }
+
+    fn canAsk(a: *const App, io: Io, role: connection.Role) bool {
+        if (a.game.result != null or a.ai.model(role) == null) return false;
+        const t = (if (role == .brain) a.hint else a.advice) orelse return true;
+        return t.failed(io) != null;
     }
 
     fn say(a: *App, text: [:0]const u8) void {
@@ -142,7 +154,7 @@ pub const App = struct {
 
     pub fn frame(a: *App, gpa: Allocator, io: Io) !void {
         try a.ai.update(gpa, io);
-        a.notice_left -= ui.input.dt;
+        a.notice_left -= ui.frame_step;
         const modal = a.promotion != null or a.confirm != null or (a.screen == .play and a.game.result != null and !a.result_shown and a.result_age > 0.9);
         ui.enabled = !modal;
         switch (a.screen) {
@@ -205,15 +217,15 @@ pub const App = struct {
                     const r = rect(130 + @as(f32, @floatFromInt(i)) * 150, 584, 138, 50);
                     if (ui.button(r, label, if (a.side == s) ui.yellow else ui.blue, true)) a.side = s;
                 }
-                try a.modelButton(gpa, io, rect(590, 584, 350, 50), "AI", .brain);
-                try a.settingsButton(gpa, io, rect(956, 584, 194, 50));
+                a.modelButton(gpa, io, rect(590, 584, 350, 50), "AI", .brain);
+                a.settingsButton(gpa, io, rect(956, 584, 194, 50));
             },
             .practice => {
                 ui.title("HINTS SAY WHAT TO PLAY", 370, 474, 26, ui.white, .center);
-                try a.modelButton(gpa, io, rect(130, 514, 480, 56), "HINT", .brain);
+                a.modelButton(gpa, io, rect(130, 514, 480, 56), "HINT", .brain);
                 ui.title("THE COACH SAYS WHY", 910, 474, 26, ui.white, .center);
-                try a.modelButton(gpa, io, rect(670, 514, 480, 56), "COACH", .coach);
-                try a.settingsButton(gpa, io, rect(500, 588, 280, 48));
+                a.modelButton(gpa, io, rect(670, 514, 480, 56), "COACH", .coach);
+                a.settingsButton(gpa, io, rect(500, 588, 280, 48));
             },
         }
 
@@ -245,21 +257,21 @@ pub const App = struct {
         }
     }
 
-    fn settingsButton(a: *App, gpa: Allocator, io: Io, r: ui.Rect) !void {
-        if (ui.button(r, "AI SETTINGS", ui.purple, true)) try a.openSettings(gpa, io);
+    fn settingsButton(a: *App, gpa: Allocator, io: Io, r: ui.Rect) void {
+        if (ui.button(r, "AI SETTINGS", ui.purple, true)) a.openSettings(gpa, io);
     }
 
-    fn openSettings(a: *App, gpa: Allocator, io: Io) !void {
+    fn openSettings(a: *App, gpa: Allocator, io: Io) void {
         a.settings = .{};
         a.screen = .settings;
-        try a.ai.refresh(gpa, io);
+        a.ai.forget(gpa, io);
     }
 
-    fn modelButton(a: *App, gpa: Allocator, io: Io, r: ui.Rect, label: []const u8, role: connection.Role) !void {
+    fn modelButton(a: *App, gpa: Allocator, io: Io, r: ui.Rect, label: []const u8, role: connection.Role) void {
         var buf: [200]u8 = undefined;
         const name = a.ai.model(role) orelse {
             const text = if (a.ai.known == null) "Looking for models..." else "No model found. Tap to fix";
-            if (ui.button(r, text, ui.red, a.ai.known != null)) try a.openSettings(gpa, io);
+            if (ui.button(r, text, ui.red, a.ai.known != null)) a.openSettings(gpa, io);
             return;
         };
         if (!ui.button(r, std.fmt.bufPrint(&buf, "{s}: {s}", .{ label, name }) catch name, ui.green, true)) return;
@@ -274,7 +286,7 @@ pub const App = struct {
             a.promotion = null;
         }
         const b = a.game.board();
-        if (a.game.result != null and !a.view.busy()) a.result_age += ui.input.dt;
+        if (a.game.result != null and !a.view.busy()) a.result_age += ui.frame_step;
 
         if (a.aiToMove()) try a.runAi(gpa, io);
         const can_move = a.game.result == null and !a.view.busy() and !(a.mode == .versus_ai and b.turn != a.human);
@@ -286,7 +298,7 @@ pub const App = struct {
                     a.view.clear();
                 } else try a.commit(gpa, io, m, was_dragging and !ui.input.pressed);
             }
-        } else a.view.selected = null;
+        } else a.view.deselect();
 
         var arrows: [3]view.Arrow = undefined;
         a.view.draw(a.game.board(), a.game.lastMove(), a.hintArrows(&arrows));
@@ -384,7 +396,7 @@ pub const App = struct {
             if (check) ui.title("CHECK!", cx, r.y + 12, 42, ui.danger, .center);
             return;
         }
-        const failure = if (a.hint) |t| if (t.finished(io)) t.failure else null else null;
+        const failure = if (a.hint) |t| t.failed(io) else null;
         if (failure) |f| {
             _ = ui.paragraph(f, rect(r.x, r.y + 6, r.width - 150, r.height), 18, ui.white);
             if (ui.button(rect(r.x + r.width - 136, r.y + 6, 136, 54), "RETRY", ui.green, true)) a.forgetAdvice(gpa, io);
@@ -437,11 +449,10 @@ pub const App = struct {
         const heading = if (a.game.result != null) "GAME OVER" else std.fmt.bufPrint(&buf, "{s} TO MOVE", .{if (b.turn == .white) "WHITE" else "BLACK"}) catch "";
         ui.title(heading, side_x + side_w / 2, 24, 36, ui.white, .center);
 
-        const live = a.game.result == null;
         const half = (side_w - 60) / 2;
         const x2 = side_x + 38 + half;
-        if (ui.button(rect(side_x + 22, 76, half, 66), "HINT", ui.green, live and a.ai.model(.brain) != null and a.hint == null)) try a.askBrain(gpa, io);
-        if (ui.button(rect(x2, 76, half, 66), "EXPLAIN", ui.purple, live and a.ai.model(.coach) != null and a.advice == null)) try a.askCoach(gpa, io);
+        if (ui.button(rect(side_x + 22, 76, half, 66), "HINT", ui.green, a.canAsk(io, .brain))) try a.askBrain(gpa, io);
+        if (ui.button(rect(x2, 76, half, 66), "EXPLAIN", ui.purple, a.canAsk(io, .coach))) try a.askCoach(gpa, io);
         a.hintList(io, rect(side_x + 22, 160, side_w - 44, 178));
         a.adviceText(io, rect(side_x + 22, 354, side_w - 44, 336));
 
@@ -501,11 +512,12 @@ pub const App = struct {
         const text = std.mem.trimStart(u8, t.written(), " \n");
         if (text.len == 0) {
             if (!t.finished(io)) return ui.title(dots("COACH IS THINKING"), r.x + r.width / 2, r.y + r.height / 2 - 20, 30, ui.gold, .center);
-            _ = ui.paragraph(t.failure orelse "The coach had nothing to say. Undo a move or tap RESET to try again.", inner, 20, ui.white);
+            _ = ui.paragraph(t.failed(io) orelse "The coach had nothing to say. Undo a move or tap RESET to try again.", inner, 20, ui.white);
             return;
         }
         ui.scissor(r);
-        const used = ui.paragraph(text, rect(inner.x, inner.y - a.text_scroll, inner.width, inner.height), 21, ui.white);
+        var used = ui.paragraph(text, rect(inner.x, inner.y - a.text_scroll, inner.width, inner.height), 21, ui.white);
+        if (t.failed(io)) |f| used += ui.paragraph(f, rect(inner.x, inner.y - a.text_scroll + used + 8, inner.width, inner.height), 19, ui.gold) + 8;
         rl.endScissorMode();
         const overflow = @max(0, used - inner.height);
         if (ui.hovered(r)) a.text_scroll -= ui.input.wheel * 30;
@@ -517,20 +529,20 @@ pub const App = struct {
         }
     }
 
+    fn place(a: *App, s: chess.Square, piece: ?chess.Piece) void {
+        if (std.meta.eql(a.setup.squares[s], piece)) return;
+        a.setup.squares[s] = piece;
+        a.setup.ep = null;
+        a.setup.dropImpossibleCastling();
+        if (piece != null) a.view.bounce[s] = 1;
+    }
+
     fn editor(a: *App, gpa: Allocator, io: Io) !void {
         if (a.view.squareUnderMouse()) |s| {
-            if (ui.input.right) a.setup.squares[s] = null;
-            switch (a.brush) {
-                .eraser => if (ui.input.down) {
-                    a.setup.squares[s] = null;
-                },
-                .piece => |p| if (ui.input.pressed) {
-                    a.setup.squares[s] = p;
-                    a.view.bounce[s] = 1;
-                },
+            if (ui.input.right) a.place(s, null) else switch (a.brush) {
+                .eraser => if (ui.input.down) a.place(s, null),
+                .piece => |p| if (ui.input.pressed) a.place(s, p),
             }
-            a.setup.ep = null;
-            a.setup.dropImpossibleCastling();
         }
         a.view.draw(&a.setup, null, &.{});
         ui.title("TAP TO PLACE, RIGHT CLICK TO ERASE", 372, 26, 28, ui.white, .center);
@@ -634,7 +646,7 @@ pub const App = struct {
     }
 
     fn resultModal(a: *App, gpa: Allocator, io: Io) !void {
-        a.result_age += ui.input.dt;
+        a.result_age += ui.frame_step;
         const t = std.math.clamp((a.result_age - 0.9) * 2.4, 0, 1);
         const pop = 1 + 0.25 * @sin(t * std.math.pi) * (1 - t);
         const result = a.game.result.?;

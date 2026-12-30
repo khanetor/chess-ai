@@ -2,6 +2,7 @@ const std = @import("std");
 const chess = @import("chess.zig");
 const search = @import("search.zig");
 const brain = @import("brain.zig");
+const Name = @import("settings.zig").Name;
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 
@@ -23,12 +24,27 @@ pub const Server = struct {
         return url;
     }
 
-    pub fn isLocal(s: Server) bool {
-        const url = s.base() catch return false;
-        const uri = std.Uri.parse(url) catch return false;
-        const host = switch (uri.host orelse return false) {
-            .raw, .percent_encoded => |h| h,
+    const Origin = struct { scheme: []const u8, host: []const u8, port: ?u16 };
+
+    fn origin(s: Server) error{InvalidUrl}!Origin {
+        const uri = std.Uri.parse(try s.base()) catch return error.InvalidUrl;
+        return .{
+            .scheme = uri.scheme,
+            .host = switch (uri.host.?) {
+                .raw, .percent_encoded => |h| h,
+            },
+            .port = uri.port,
         };
+    }
+
+    pub fn sameOrigin(a: Server, b: Server) bool {
+        const x = a.origin() catch return false;
+        const y = b.origin() catch return false;
+        return std.mem.eql(u8, x.scheme, y.scheme) and std.ascii.eqlIgnoreCase(x.host, y.host) and x.port == y.port;
+    }
+
+    pub fn isLocal(s: Server) bool {
+        const host = (s.origin() catch return false).host;
         for ([_][]const u8{ "localhost", "127.0.0.1", "[::1]" }) |own| if (std.ascii.eqlIgnoreCase(host, own)) return true;
         return false;
     }
@@ -43,12 +59,12 @@ pub const Job = enum {
     rank,
     explain,
 
-    fn patience(j: Job) i64 {
-        return switch (j) {
+    fn patience(j: Job) Io.Duration {
+        return .fromSeconds(switch (j) {
             .models => 15,
             .rank => 120,
             .explain => 240,
-        };
+        });
     }
 };
 
@@ -58,10 +74,12 @@ pub const Models = struct {
     unlabelled: bool = false,
 };
 
+const max_reply = 4 * 1024 * 1024;
+
 pub const Task = struct {
     arena: std.heap.ArenaAllocator.State = .{},
     future: Io.Future(void) = undefined,
-    started: Io.Timestamp,
+    last_heard: std.atomic.Value(i64),
     done: std.atomic.Value(bool) = .init(false),
     job: Job,
     server: Server = undefined,
@@ -69,22 +87,30 @@ pub const Task = struct {
     model: []const u8 = undefined,
 
     failure: ?[]const u8 = null,
+    coach_failure: ?[]const u8 = null,
     models: Models = .{},
     coach_server: Server = .local,
     candidates: []brain.Candidate = &.{},
     text: [16 * 1024]u8 = undefined,
     text_len: std.atomic.Value(usize) = .init(0),
 
-    pub fn start(gpa: Allocator, io: Io, server: Server, job: Job, board: chess.Board, model: []const u8) !*Task {
+    pub fn start(gpa: Allocator, io: Io, server: Server, job: Job, board: chess.Board, model: []const u8) Allocator.Error!*Task {
         const t = try gpa.create(Task);
         errdefer gpa.destroy(t);
-        t.* = .{ .job = job, .board = board, .started = .now(io, .awake) };
+        t.* = .{ .job = job, .board = board, .last_heard = .init(Io.Timestamp.now(io, .awake).toMilliseconds()) };
         var arena = t.arena.promote(gpa);
         errdefer arena.deinit();
         t.server = .{ .url = try arena.allocator().dupe(u8, server.url), .token = try arena.allocator().dupe(u8, server.token) };
         t.model = try arena.allocator().dupe(u8, model);
         t.arena = arena.state;
-        t.future = try io.concurrent(run, .{ t, gpa, io });
+        t.future = io.concurrent(run, .{ t, gpa, io }) catch |err| switch (err) {
+            error.ConcurrencyUnavailable => {
+                t.failure = "Your computer is too busy to start the AI. Try again.";
+                t.future = .{ .any_future = null, .result = {} };
+                t.done.store(true, .release);
+                return t;
+            },
+        };
         return t;
     }
 
@@ -95,12 +121,20 @@ pub const Task = struct {
     }
 
     pub fn finished(t: *Task, io: Io) bool {
+        return t.finishedWithin(io, t.job.patience());
+    }
+
+    fn finishedWithin(t: *Task, io: Io, patience: Io.Duration) bool {
         if (t.done.load(.acquire)) return true;
-        const waited = t.started.durationTo(.now(io, .awake)).toSeconds();
-        if (waited < t.job.patience() or t.written().len > 0) return false;
+        const quiet = Io.Timestamp.now(io, .awake).toMilliseconds() - t.last_heard.load(.monotonic);
+        if (quiet < patience.toMilliseconds()) return false;
         t.future.cancel(io);
-        t.failure = "The server took too long to answer.";
+        t.failure = "The server stopped answering.";
         return true;
+    }
+
+    pub fn failed(t: *Task, io: Io) ?[]const u8 {
+        return if (t.finished(io)) t.failure else null;
     }
 
     pub fn written(t: *const Task) []const u8 {
@@ -127,6 +161,8 @@ pub const Task = struct {
             error.UnknownHostName, error.NameServerFailure => "This server name does not exist.",
             error.InvalidUrl => "The address must look like http://localhost:11434",
             error.OutOfMemory => "Out of memory.",
+            error.StreamTooLong => "The server's answer is too large.",
+            error.TooComplex => "This position is too complex to analyse in time.",
             error.SyntaxError, error.UnexpectedToken, error.MissingField, error.MissingAnswer, error.UnexpectedEndOfInput => "The answer is not from a System One model.",
             else => @errorName(err),
         };
@@ -138,21 +174,22 @@ pub const Task = struct {
         if (t.models.coaches.len > 0 or t.server.isLocal()) return;
         t.coach_server = .local;
         const own = t.discover(gpa, arena, io, .local) catch |err| {
+            t.coach_failure = t.failure orelse explainError(err);
             t.failure = null;
-            return if (err == error.Canceled) error.Canceled;
+            return;
         };
         t.models.coaches = own.coaches;
     }
 
     fn discover(t: *Task, gpa: Allocator, arena: Allocator, io: Io, server: Server) !Models {
         const tags = try request(gpa, arena, io, server, "/api/tags", null);
-        if (tags.status == .ok) if (readModels(arena, tags.body)) |found| return found else |err| switch (err) {
+        if (tags.status == .ok) if (readModels(arena, tags.body, .ollama)) |found| return found else |err| switch (err) {
             error.NotAModelList => {},
             error.OutOfMemory => return error.OutOfMemory,
         };
         const list = try request(gpa, arena, io, server, "/v1/models", null);
         if (list.status != .ok) return t.fail(arena, list);
-        return readModels(arena, list.body) catch |err| switch (err) {
+        return readModels(arena, list.body, .system_one) catch |err| switch (err) {
             error.NotAModelList => {
                 t.failure = "This server does not list any models.";
                 return error.RequestFailed;
@@ -182,17 +219,12 @@ pub const Task = struct {
 
         var client: std.http.Client = .{ .allocator = gpa, .io = io };
         defer client.deinit();
-        const url = try std.fmt.allocPrint(arena, "{s}/api/chat", .{try t.server.base()});
-        var req = try client.request(.POST, try std.Uri.parse(url), .{
-            .redirect_behavior = .unhandled,
-            .headers = try headers(arena, t.server),
-        });
+        var req = try send(&client, arena, t.server, "/api/chat", payload);
         defer req.deinit();
-        try req.sendBodyComplete(payload);
         var response = try req.receiveHead(&.{});
         const status = response.head.status;
         const reader = response.reader(try arena.alloc(u8, 64 * 1024));
-        if (status != .ok) return t.fail(arena, .{ .status = status, .body = try reader.allocRemaining(arena, .limited(64 * 1024)) });
+        if (status != .ok) return t.fail(arena, .{ .status = status, .body = try reader.allocRemaining(arena, .limited(max_reply)) });
 
         var scratch: std.heap.ArenaAllocator = .init(gpa);
         defer scratch.deinit();
@@ -205,6 +237,7 @@ pub const Task = struct {
             const chunk = try std.json.parseFromSliceLeaky(Chunk, scratch.allocator(), line, .{ .ignore_unknown_fields = true });
             if (chunk.@"error" != .null) return t.fail(arena, .{ .status = status, .body = line });
             t.append(chunk.message.content);
+            t.last_heard.store(Io.Timestamp.now(io, .awake).toMilliseconds(), .monotonic);
         }
     }
 
@@ -237,19 +270,27 @@ fn headers(arena: Allocator, server: Server) Allocator.Error!std.http.Client.Req
     };
 }
 
-fn request(gpa: Allocator, arena: Allocator, io: Io, server: Server, path: []const u8, payload: ?[]const u8) !Reply {
-    var client: std.http.Client = .{ .allocator = gpa, .io = io };
-    defer client.deinit();
-    var body: Io.Writer.Allocating = .init(arena);
-    const result = try client.fetch(.{
-        .location = .{ .url = try std.fmt.allocPrint(arena, "{s}{s}", .{ try server.base(), path }) },
-        .payload = payload,
-        .response_writer = &body.writer,
+fn send(client: *std.http.Client, arena: Allocator, server: Server, path: []const u8, payload: ?[]u8) !std.http.Client.Request {
+    const url = try std.fmt.allocPrint(arena, "{s}{s}", .{ try server.base(), path });
+    var req = try client.request(if (payload == null) .GET else .POST, try std.Uri.parse(url), .{
         .redirect_behavior = .unhandled,
         .keep_alive = false,
         .headers = try headers(arena, server),
     });
-    return .{ .status = result.status, .body = body.written() };
+    errdefer req.deinit();
+    if (payload) |body| try req.sendBodyComplete(body) else try req.sendBodiless();
+    return req;
+}
+
+fn request(gpa: Allocator, arena: Allocator, io: Io, server: Server, path: []const u8, payload: ?[]u8) !Reply {
+    var client: std.http.Client = .{ .allocator = gpa, .io = io };
+    defer client.deinit();
+    var req = try send(&client, arena, server, path, payload);
+    defer req.deinit();
+    var response = try req.receiveHead(&.{});
+    const status = response.head.status;
+    var buffer: [4096]u8 = undefined;
+    return .{ .status = status, .body = try response.reader(&buffer).allocRemaining(arena, .limited(max_reply)) };
 }
 
 fn errorText(arena: Allocator, reply: Reply) Allocator.Error![]const u8 {
@@ -265,7 +306,9 @@ fn errorText(arena: Allocator, reply: Reply) Allocator.Error![]const u8 {
     };
 }
 
-fn readModels(arena: Allocator, body: []const u8) error{ NotAModelList, OutOfMemory }!Models {
+const Source = enum { ollama, system_one };
+
+fn readModels(arena: Allocator, body: []const u8, source: Source) error{ NotAModelList, OutOfMemory }!Models {
     const root = std.json.parseFromSliceLeaky(std.json.Value, arena, body, .{}) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return error.NotAModelList,
@@ -280,7 +323,7 @@ fn readModels(arena: Allocator, body: []const u8) error{ NotAModelList, OutOfMem
     for (list.array.items) |item| {
         if (item != .object) continue;
         const name = item.object.get("name") orelse item.object.get("id") orelse continue;
-        if (name != .string) continue;
+        if (name != .string or !Name.fits(name.string)) continue;
         switch (item.object.get("capabilities") orelse .null) {
             .array => |tags| {
                 if (contains(tags, "decision")) try brains.append(arena, name.string);
@@ -293,6 +336,7 @@ fn readModels(arena: Allocator, body: []const u8) error{ NotAModelList, OutOfMem
             else => {
                 unlabelled = true;
                 try brains.append(arena, name.string);
+                if (source == .ollama) try coaches.append(arena, name.string);
             },
         }
     }
@@ -330,23 +374,30 @@ test "models are read from every known kind of list" {
 
     const ollama = try readModels(arena,
         \\{"models":[{"name":"d1:3b","capabilities":["decision","vision"]},{"name":"qwen4","capabilities":["completion"]},{"name":"tev1:4b","capabilities":["decision"]},{"name":"embed","capabilities":["embedding"]}]}
-    );
+    , .ollama);
     try expectNames(&.{ "tev1:4b", "d1:3b" }, ollama.brains);
     try expectNames(&.{"qwen4"}, ollama.coaches);
 
     const system_one = try readModels(arena,
         \\{"models":[{"id":"jev","name":"jev","capabilities":{"questions":["choice","score"]}},{"name":"locator","capabilities":{"questions":["choice"]}}]}
-    );
+    , .system_one);
     try expectNames(&.{"jev"}, system_one.brains);
     try std.testing.expect(!system_one.unlabelled);
 
     const plain = try readModels(arena,
-        \\{"object":"list","data":[{"id":"a"},{"id":"b"}]}
-    );
+        \\{"object":"list","data":[{"id":"a"},{"id":"b"},{"id":"bad\nname"}]}
+    , .system_one);
     try expectNames(&.{ "a", "b" }, plain.brains);
+    try expectNames(&.{}, plain.coaches);
     try std.testing.expect(plain.unlabelled);
 
-    for ([_][]const u8{ "<html>", "[]", "{}", "{\"models\":3}" }) |junk| try std.testing.expectError(error.NotAModelList, readModels(arena, junk));
+    const old_ollama = try readModels(arena,
+        \\{"models":[{"name":"tev1:4b"},{"name":"qwen4"}]}
+    , .ollama);
+    try expectNames(&.{ "tev1:4b", "qwen4" }, old_ollama.brains);
+    try expectNames(&.{ "qwen4", "tev1:4b" }, old_ollama.coaches);
+
+    for ([_][]const u8{ "<html>", "[]", "{}", "{\"models\":3}" }) |junk| try std.testing.expectError(error.NotAModelList, readModels(arena, junk, .ollama));
 }
 
 test "server addresses" {
@@ -355,6 +406,10 @@ test "server addresses" {
     }
     for ([_][]const u8{ "", "a", "localhost:11434", "ftp://a", "http://", "http://user@a" }) |url| {
         try std.testing.expectError(error.InvalidUrl, (Server{ .url = url }).base());
+    }
+    try std.testing.expect((Server{ .url = "https://a/v1" }).sameOrigin(.{ .url = "https://A/" }));
+    for ([_][]const u8{ "http://a", "https://a:444", "https://a.evil.com", "junk" }) |url| {
+        try std.testing.expect(!(Server{ .url = "https://a" }).sameOrigin(.{ .url = url }));
     }
     try std.testing.expect(Server.local.isLocal());
     try std.testing.expect(!(Server{ .url = "http://localhost.evil.com" }).isLocal());
@@ -366,13 +421,17 @@ test "server addresses" {
 const FakeServer = struct {
     listener: Io.net.Server,
     replies: []const []const u8,
-    seen: [4][1024]u8 = undefined,
-    seen_len: [4]usize = @splat(0),
+    seen: [7][1024]u8 = undefined,
+    seen_len: [7]usize = @splat(0),
 
     fn serve(s: *FakeServer, io: Io) !void {
         for (s.replies, 0..) |reply, i| {
             var stream = try s.listener.accept(io);
             defer stream.close(io);
+            if (reply.len == 0) {
+                try io.sleep(.fromSeconds(60), .awake);
+                continue;
+            }
             var in: [1024]u8 = undefined;
             var reader = stream.reader(io, &in);
             while (try reader.interface.takeDelimiter('\n')) |line| {
@@ -388,7 +447,7 @@ const FakeServer = struct {
     }
 };
 
-test "discovery sends the token, falls back to the other list and never follows a redirect" {
+test "discovery against a server that misbehaves" {
     const io = std.testing.io;
     const gpa = std.testing.allocator;
     const address: Io.net.IpAddress = .{ .ip4 = .loopback(0) };
@@ -397,7 +456,9 @@ test "discovery sends the token, falls back to the other list and never follows 
     const missing = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
     const moved = "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
 
-    var fake: FakeServer = .{ .listener = try address.listen(io, .{}), .replies = &.{ missing, ok, moved, moved } };
+    const huge = std.fmt.comptimePrint("HTTP/1.1 500 Oops\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n", .{max_reply + 1}) ++ @as([1024]u8, @splat('x'));
+
+    var fake: FakeServer = .{ .listener = try address.listen(io, .{}), .replies = &.{ missing, ok, moved, moved, huge, huge, "" } };
     defer fake.listener.deinit(io);
     var serving = try io.concurrent(FakeServer.serve, .{ &fake, io });
     defer serving.cancel(io) catch {};
@@ -418,4 +479,14 @@ test "discovery sends the token, falls back to the other list and never follows 
     defer redirected.destroy(gpa, io);
     while (!redirected.finished(io)) try io.sleep(.fromMilliseconds(2), .awake);
     try std.testing.expectEqualStrings("This address redirects elsewhere. Enter the final address.", redirected.failure.?);
+
+    const flooded = try Task.start(gpa, io, server, .models, .initial, "");
+    defer flooded.destroy(gpa, io);
+    while (!flooded.finished(io)) try io.sleep(.fromMilliseconds(2), .awake);
+    try std.testing.expect(flooded.failure != null);
+
+    const silent = try Task.start(gpa, io, server, .models, .initial, "");
+    defer silent.destroy(gpa, io);
+    while (!silent.finishedWithin(io, .fromMilliseconds(150))) try io.sleep(.fromMilliseconds(2), .awake);
+    try std.testing.expectEqualStrings("The server stopped answering.", silent.failure.?);
 }

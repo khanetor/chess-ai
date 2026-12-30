@@ -43,9 +43,13 @@ pub const View = struct {
         return if (v.flipped) chess.square(7 - f, r) else chess.square(f, 7 - r);
     }
 
-    pub fn clear(v: *View) void {
+    pub fn deselect(v: *View) void {
         v.selected = null;
         v.dragging = false;
+    }
+
+    pub fn clear(v: *View) void {
+        v.deselect();
         v.hop_count = 0;
     }
 
@@ -100,7 +104,7 @@ pub const View = struct {
     }
 
     fn step(v: *View) void {
-        const dt = ui.input.dt;
+        const dt = ui.frame_step;
         for (&v.bounce) |*x| x.* = @max(0, x.* - dt * 3.5);
         for (&v.sparks) |*s| {
             if (s.life <= 0) continue;
@@ -182,7 +186,7 @@ pub const View = struct {
             rl.drawPoly(.{ .x = s.x, .y = s.y }, 4, r + 3, s.life * 400, ui.line.fade(s.life));
             rl.drawPoly(.{ .x = s.x, .y = s.y }, 4, r, s.life * 400, s.color);
         };
-        if (v.dragging) if (b.squares[v.selected.?]) |p| {
+        if (v.dragging) if (v.selected) |s| if (b.squares[s]) |p| {
             const m = ui.input.mouse;
             shadow(m.x, m.y + 44, 26);
             ui.piece(p, m.x, m.y + 40, 98, 0);

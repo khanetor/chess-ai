@@ -46,7 +46,7 @@ pub const SettingsScreen = struct {
         if (ui.input.next) s.focus = if (s.focus == .url) .token else .url;
         const finished = ui.input.done and s.focus == .none;
         if (ui.input.done) s.focus = .none;
-        if (s.focus != before) c.editing = false;
+        if (s.focus != before) c.editingDone();
 
         ui.title("PLAYS AND HINTS", 124, 376, 24, ui.white, .left);
         s.modelList(c, .brain, rect(124, 410, 506, 250));
@@ -57,7 +57,7 @@ pub const SettingsScreen = struct {
             c.settings.url.set(settings.default_url) catch unreachable;
             token.len = 0;
             c.edited(gpa, io);
-            c.editing = false;
+            c.editingDone();
         }
         return if (ui.button(rect(890, 706, 300, 72), "DONE", ui.yellow, true) or finished) .done else .stay;
     }
@@ -71,7 +71,7 @@ pub const SettingsScreen = struct {
                 "Press Enter to look for models"
             else if (c.known == null)
                 "Looking for models..."
-            else if (c.failure()) |f|
+            else if (c.failure(role)) |f|
                 f
             else if (role == .brain)
                 "No decision models here. For a local Ollama, run:\nollama pull tev1"

@@ -44,6 +44,7 @@ pub const Input = struct {
 pub var input: Input = .{};
 pub var enabled = true;
 pub var time: f32 = 0;
+pub var frame_step: f32 = 0;
 var zoom: f32 = 1;
 var offset: Vec = .{ .x = 0, .y = 0 };
 
@@ -102,11 +103,11 @@ pub fn beginFrame(in: Input) void {
     offset = .{ .x = (w - width * zoom) / 2, .y = (h - height * zoom) / 2 };
     input = in;
     input.mouse = .{ .x = (in.mouse.x - offset.x) / zoom, .y = (in.mouse.y - offset.y) / zoom };
-    input.dt = @min(in.dt, 1.0 / 30.0);
-    time += input.dt;
+    frame_step = @min(in.dt, 1.0 / 30.0);
+    time += frame_step;
     for (&springs) |*s| {
-        s.speed += ((1 - s.scale) * 420 - s.speed * 20) * input.dt;
-        s.scale += s.speed * input.dt;
+        s.speed += ((1 - s.scale) * 420 - s.speed * 20) * frame_step;
+        s.scale += s.speed * frame_step;
     }
 }
 
@@ -232,7 +233,7 @@ pub fn press(r: Rect, usable: bool) struct { clicked: bool, box: Rect } {
     if (over and input.pressed) active = id;
     const held = over and input.down and active == id;
     const s = &springs[id];
-    if (held) s.scale += (0.92 - s.scale) * @min(1, input.dt * 40);
+    if (held) s.scale += (0.92 - s.scale) * @min(1, frame_step * 40);
     const clicked = over and input.released and active == id;
     if (clicked) s.speed = 3;
     const k = s.scale + @as(f32, if (over and !held) 0.02 else 0);

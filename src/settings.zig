@@ -25,16 +25,19 @@ pub fn Text(comptime capacity: usize) type {
             return t.buf[0..t.len];
         }
 
+        pub fn fits(text: []const u8) bool {
+            for (text) |c| if (!std.ascii.isPrint(c)) return false;
+            return text.len <= capacity;
+        }
+
         pub fn set(t: *Self, text: []const u8) error{Unusable}!void {
-            if (text.len > capacity) return error.Unusable;
-            for (text) |c| if (!std.ascii.isPrint(c)) return error.Unusable;
+            if (!fits(text)) return error.Unusable;
             @memcpy(t.buf[0..text.len], text);
             t.len = text.len;
         }
 
         pub fn append(t: *Self, text: []const u8) error{Unusable}!void {
-            if (t.len + text.len > capacity) return error.Unusable;
-            for (text) |c| if (!std.ascii.isPrint(c)) return error.Unusable;
+            if (!fits(text) or t.len + text.len > capacity) return error.Unusable;
             @memcpy(t.buf[t.len..][0..text.len], text);
             t.len += text.len;
         }
@@ -42,9 +45,10 @@ pub fn Text(comptime capacity: usize) type {
 }
 
 pub const Name = Text(128);
+pub const Url = Text(256);
 
 pub const Settings = struct {
-    url: Text(256) = Text(256).from(default_url) catch unreachable,
+    url: Url = Url.from(default_url) catch unreachable,
     token: Text(512) = .{},
     brain: Name = .{},
     coach: Name = .{},
@@ -77,8 +81,13 @@ pub const Settings = struct {
             .brain = s.brain.get(),
             .coach = s.coach.get(),
         }, .{ .whitespace = .indent_2 }, &w);
-        const private: Io.File.Permissions = if (builtin.os.tag == .windows) .default_file else .fromMode(0o600);
-        try dir.writeFile(io, .{ .sub_path = file_name, .data = w.buffered(), .flags = .{ .permissions = private } });
+        var file = try dir.createFileAtomic(io, file_name, .{
+            .permissions = if (builtin.os.tag == .windows) .default_file else .fromMode(0o600),
+            .replace = true,
+        });
+        defer file.deinit(io);
+        try file.file.writeStreamingAll(io, w.buffered());
+        try file.replace(io);
     }
 };
 
@@ -102,6 +111,7 @@ test "settings survive a save and stay private" {
     try s.url.set("https://example.com");
     try s.token.set("se\"cret");
     try s.brain.set("tev1:4b");
+    try tmp.dir.writeFile(io, .{ .sub_path = file_name, .data = "old" });
     try s.write(io, tmp.dir);
     const loaded = try Settings.read(std.testing.allocator, io, tmp.dir);
     try std.testing.expectEqualStrings("https://example.com", loaded.url.get());
