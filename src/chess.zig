@@ -77,6 +77,10 @@ pub const Move = struct {
     }
 };
 
+pub fn castlingRook(king: Move) Square {
+    return if (king.to > king.from) king.from + 3 else king.from - 4;
+}
+
 pub const MoveList = struct {
     items: [512]Move = undefined,
     len: usize = 0,
@@ -426,9 +430,8 @@ pub const Board = struct {
             }
         }
         if (b.isCastle(m)) {
-            const king_side = m.to > m.from;
-            const rook_from: Square = if (king_side) m.from + 3 else m.from - 4;
-            const rook_to: Square = if (king_side) m.from + 1 else m.from - 1;
+            const rook_from = castlingRook(m);
+            const rook_to: Square = if (m.to > m.from) m.from + 1 else m.from - 1;
             n.squares[rook_to] = n.squares[rook_from];
             n.squares[rook_from] = null;
         }
@@ -599,4 +602,29 @@ test "insufficient material" {
         .{ "kn6/8/8/8/8/8/8/KN6 w - - 0 1", false },
     };
     inline for (cases) |c| try std.testing.expectEqual(c[1], (try Board.parseFen(c[0])).insufficientMaterial());
+}
+
+test "castling on both sides" {
+    const king = 4;
+    const cases = .{
+        .{ "4k3/8/8/8/8/8/8/R3K2R w KQ - 0 1", true, true },
+        .{ "1r2k3/8/8/8/8/8/8/R3K2R w KQ - 0 1", true, true },
+        .{ "3rk3/8/8/8/8/8/8/R3K2R w KQ - 0 1", true, false },
+        .{ "2r1k3/8/8/8/8/8/8/R3K2R w KQ - 0 1", true, false },
+        .{ "4k3/8/8/8/8/8/8/RN2K2R w KQ - 0 1", true, false },
+        .{ "4kr2/8/8/8/8/8/8/R3K2R w KQ - 0 1", false, true },
+        .{ "4k3/4r3/8/8/8/8/8/R3K2R w KQ - 0 1", false, false },
+        .{ "4k3/8/8/8/8/8/8/R3K2R w K - 0 1", true, false },
+    };
+    inline for (cases) |c| {
+        const b = try Board.parseFen(c[0]);
+        var list: MoveList = .{};
+        b.legalMoves(&list);
+        try std.testing.expectEqual(c[1], list.contains(.{ .from = king, .to = 6 }));
+        try std.testing.expectEqual(c[2], list.contains(.{ .from = king, .to = 2 }));
+    }
+    const black = try Board.parseFen("r3k2r/8/8/8/8/8/8/4K3 b kq - 0 1");
+    const after = black.apply(.{ .from = 60, .to = 58 });
+    var buf: [100]u8 = undefined;
+    try std.testing.expectEqualStrings("2kr3r/8/8/8/8/8/8/4K3 w - - 1 2", after.writeFen(&buf));
 }

@@ -59,11 +59,10 @@ pub const View = struct {
         v.hops[0] = .{ .piece = p, .from = m.from, .to = m.to, .captures = before.isCapture(m), .t = if (dropped) 1 else 0 };
         v.hop_count = 1;
         if (before.isCastle(m)) {
-            const king_side = m.to > m.from;
             v.hops[1] = .{
                 .piece = .{ .color = p.color, .kind = .rook },
-                .from = if (king_side) m.from + 3 else m.from - 4,
-                .to = if (king_side) m.from + 1 else m.from - 1,
+                .from = chess.castlingRook(m),
+                .to = if (m.to > m.from) m.from + 1 else m.from - 1,
                 .captures = false,
             };
             v.hop_count = 2;
@@ -74,7 +73,7 @@ pub const View = struct {
         const s = v.squareUnderMouse();
         if (ui.input.pressed) {
             const at = s orelse return null;
-            if (v.target(at)) |m| return m;
+            if (v.target(b, at)) |m| return m;
             const own = if (b.squares[at]) |p| p.color == b.turn else false;
             if (!own or v.selected == at) {
                 v.selected = null;
@@ -86,14 +85,17 @@ pub const View = struct {
             b.legalMoves(&v.legal);
         } else if (v.dragging and !ui.input.down) {
             v.dragging = false;
-            if (s) |at| return v.target(at);
+            if (s) |at| return v.target(b, at);
         }
         return null;
     }
 
-    fn target(v: *const View, to: Square) ?Move {
+    fn target(v: *const View, b: *const Board, to: Square) ?Move {
         const from = v.selected orelse return null;
-        for (v.legal.slice()) |m| if (m.from == from and m.to == to) return m;
+        for (v.legal.slice()) |m| {
+            if (m.from != from) continue;
+            if (m.to == to or (b.isCastle(m) and to == chess.castlingRook(m))) return m;
+        }
         return null;
     }
 
@@ -255,3 +257,13 @@ pub const View = struct {
         }
     }
 };
+
+test "the king castles when moved two squares or onto its rook" {
+    const b = try Board.parseFen("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1");
+    var v: View = .{ .selected = 4 };
+    b.legalMoves(&v.legal);
+    try std.testing.expectEqual(Move{ .from = 4, .to = 2 }, v.target(&b, 2).?);
+    try std.testing.expectEqual(Move{ .from = 4, .to = 2 }, v.target(&b, 0).?);
+    try std.testing.expectEqual(Move{ .from = 4, .to = 6 }, v.target(&b, 7).?);
+    try std.testing.expectEqual(null, v.target(&b, 1));
+}
