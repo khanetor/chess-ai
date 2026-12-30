@@ -310,7 +310,7 @@ pub const Board = struct {
         return false;
     }
 
-    fn pseudoMoves(b: *const Board, list: *MoveList, captures_only: bool) void {
+    pub fn pseudoMoves(b: *const Board, list: *MoveList, captures_only: bool) void {
         for (b.squares, 0..) |maybe, i| {
             const p = maybe orelse continue;
             if (p.color != b.turn) continue;
@@ -380,16 +380,8 @@ pub const Board = struct {
     }
 
     pub fn legalMoves(b: *const Board, list: *MoveList) void {
-        b.filterLegal(list, false);
-    }
-
-    pub fn legalCaptures(b: *const Board, list: *MoveList) void {
-        b.filterLegal(list, true);
-    }
-
-    fn filterLegal(b: *const Board, list: *MoveList, captures_only: bool) void {
         list.len = 0;
-        b.pseudoMoves(list, captures_only);
+        b.pseudoMoves(list, false);
         var kept: usize = 0;
         for (0..list.len) |i| {
             const next = b.apply(list.items[i]);
@@ -398,6 +390,12 @@ pub const Board = struct {
             kept += 1;
         }
         list.len = kept;
+    }
+
+    pub fn hasLegalMove(b: *const Board) bool {
+        var list: MoveList = .{};
+        b.legalMoves(&list);
+        return list.len > 0;
     }
 
     pub fn isCapture(b: *const Board, m: Move) bool {

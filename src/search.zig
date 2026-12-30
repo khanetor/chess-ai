@@ -181,28 +181,31 @@ const Searcher = struct {
         s.pv_len[ply] = 0;
         if (s.outOfTime()) return 0;
         const checked = b.inCheck(b.turn);
+        const drawn = b.halfmove >= 100 or b.insufficientMaterial();
+        if (drawn and (!checked or b.hasLegalMove())) return 0;
         if (ply >= max_ply - 1) return evaluate(b);
-        if (depth == 0 and !checked and b.halfmove < 100) return s.quiesce(b, ply, alpha_in, beta);
+        if (depth == 0 and !checked) return s.quiesce(b, ply, alpha_in, beta);
 
         var list: chess.MoveList = .{};
-        b.legalMoves(&list);
-        if (list.len == 0) return if (checked) -mate_score + @as(i32, @intCast(ply)) else 0;
-        if (b.halfmove >= 100 or b.insufficientMaterial()) return 0;
+        b.pseudoMoves(&list, false);
         order(b, &list);
 
         const left = if (checked) depth else depth - 1;
         var alpha = alpha_in;
         var best: i32 = -infinity;
         for (list.slice()) |m| {
-            const score = -s.negamax(&b.apply(m), left, ply + 1, -beta, -alpha);
+            const next = b.apply(m);
+            if (next.inCheck(b.turn)) continue;
+            const score = -s.negamax(&next, left, ply + 1, -beta, -alpha);
             if (s.stopped) return 0;
-            if (score > best) best = score;
+            best = @max(best, score);
             if (score > alpha) {
                 alpha = score;
                 s.remember(ply, m);
             }
             if (alpha >= beta) break;
         }
+        if (best == -infinity) return if (checked) -mate_score + @as(i32, @intCast(ply)) else 0;
         return best;
     }
 
@@ -215,10 +218,12 @@ const Searcher = struct {
         var alpha = @max(alpha_in, stand);
         var best = stand;
         var list: chess.MoveList = .{};
-        b.legalCaptures(&list);
+        b.pseudoMoves(&list, true);
         order(b, &list);
         for (list.slice()) |m| {
-            const score = -s.quiesce(&b.apply(m), ply + 1, -beta, -alpha);
+            const next = b.apply(m);
+            if (next.inCheck(b.turn)) continue;
+            const score = -s.quiesce(&next, ply + 1, -beta, -alpha);
             if (s.stopped) return 0;
             best = @max(best, score);
             if (score > alpha) {
