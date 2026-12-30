@@ -128,7 +128,7 @@ pub const Line = struct {
     move: Move,
     score: i32 = 0,
     exact: bool = false,
-    repeats: bool = false,
+    repeats: usize = 0,
     pv: [max_ply]Move = undefined,
     pv_len: usize = 0,
 
@@ -258,11 +258,14 @@ fn stronger(_: void, a: Line, b: Line) bool {
 
 pub const Error = error{TooComplex} || Io.Cancelable;
 
-fn seenBefore(earlier: []const Board, position: Board) bool {
+fn occurrences(earlier: []const Board, position: Board) usize {
     var p = position;
     p.dropUselessEnPassant();
-    for (earlier) |*e| if (e.samePosition(&p)) return true;
-    return false;
+    var n: usize = 0;
+    for (earlier) |*e| {
+        if (e.samePosition(&p)) n += 1;
+    }
+    return n;
 }
 
 pub fn analyze(io: Io, b: *const Board, earlier: []const Board, budget: Io.Duration, max_depth: usize, out: *Lines) Error!void {
@@ -271,7 +274,7 @@ pub fn analyze(io: Io, b: *const Board, earlier: []const Board, budget: Io.Durat
     order(b, &list);
     out.len = list.len;
     out.depth = 0;
-    for (list.slice(), 0..) |m, i| out.items[i] = .{ .move = m, .repeats = seenBefore(earlier, b.apply(m)) };
+    for (list.slice(), 0..) |m, i| out.items[i] = .{ .move = m, .repeats = occurrences(earlier, b.apply(m)) };
     if (list.len == 0) return;
 
     var s: Searcher = .{ .io = io, .deadline = Io.Timestamp.now(io, .awake).addDuration(budget) };
@@ -281,7 +284,8 @@ pub fn analyze(io: Io, b: *const Board, earlier: []const Board, budget: Io.Durat
         for (out.slice(), 0..) |line, i| {
             const floor = @max(-infinity, best -| margin);
             s.pv_len[1] = 0;
-            const score = if (line.repeats) 0 else -s.negamax(&b.apply(line.move), depth - 1, 1, -infinity, -floor);
+            var score = if (line.repeats > 1) 0 else -s.negamax(&b.apply(line.move), depth - 1, 1, -infinity, -floor);
+            if (line.repeats > 0) score = @min(score, 0);
             if (s.canceled) return error.Canceled;
             if (s.stopped) return if (out.depth == 0) error.TooComplex;
             best = @max(best, score);
@@ -324,6 +328,14 @@ test "a capture that gives check is answered with every legal reply" {
     try std.testing.expectEqual(@as(?i32, 1), lines.items[0].mateIn());
 }
 
+test "a mating capture beyond the search depth is seen" {
+    const lines = try testAnalyze("6k1/1b3ppp/6q1/8/8/8/P4PPP/5RK1 w - - 0 1", 1);
+    const passive: Move = .{ .from = 8, .to = 16 };
+    for (lines.slice()) |*l| {
+        if (l.move.eql(passive)) try std.testing.expectEqual(@as(?i32, -1), l.mateIn());
+    }
+}
+
 test "running out of time before any answer is an error" {
     var lines: Lines = .{};
     const busy = try Board.parseFen("r1b1k1nr/ppp1qppp/2n5/1N2p3/1b1P4/5N2/PPP1BPPP/R1BQ1RK1 w kq - 1 8");
@@ -354,19 +366,23 @@ test "cancel stops a long search quickly" {
     try std.testing.expect(before.durationTo(.now(io, .awake)).toMilliseconds() < 200);
 }
 
-test "repeating a position counts as a draw" {
-    const cases = .{
-        .{ "7k/8/8/8/8/8/8/KQ6 w - - 0 1", false },
-        .{ "7k/8/8/8/8/8/1q6/7K w - - 0 1", true },
-    };
+test "repetition is avoided when winning and only a third one saves a lost game" {
+    const winning = "7k/8/8/8/8/8/8/KQ6 w - - 0 1";
+    const losing = "7k/8/8/8/8/8/1q6/7K w - - 0 1";
+    const cases = .{ .{ winning, 1, false }, .{ winning, 2, false }, .{ losing, 1, null }, .{ losing, 2, true } };
     inline for (cases) |c| {
         const b = try Board.parseFen(c[0]);
-        var before: Lines = .{};
-        try analyze(std.testing.io, &b, &.{}, .fromSeconds(60), 2, &before);
-        const again = before.items[0].move;
         var lines: Lines = .{};
-        try analyze(std.testing.io, &b, &.{b.apply(again)}, .fromSeconds(60), 2, &lines);
-        try std.testing.expectEqual(c[1], lines.items[0].move.eql(again));
-        for (lines.slice()) |l| try std.testing.expectEqual(l.move.eql(again), l.repeats);
+        try analyze(std.testing.io, &b, &.{}, .fromSeconds(60), 2, &lines);
+        const again = lines.items[0].move;
+        const honest = lines.items[0].score;
+        const earlier: [c[1]]Board = @splat(b.apply(again));
+        try analyze(std.testing.io, &b, &earlier, .fromSeconds(60), 2, &lines);
+        const chosen = lines.items[0].move.eql(again);
+        if (@as(?bool, c[2])) |expected| try std.testing.expectEqual(expected, chosen);
+        for (lines.slice()) |l| if (l.move.eql(again)) {
+            try std.testing.expectEqual(@as(usize, c[1]), l.repeats);
+            try std.testing.expectEqual(if (c[1] == 2) 0 else @min(honest, 0), l.score);
+        };
     }
 }

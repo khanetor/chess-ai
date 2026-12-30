@@ -164,9 +164,7 @@ pub const Game = struct {
 
     fn judge(g: *const Game) ?Result {
         const b = g.board();
-        var list: chess.MoveList = .{};
-        b.legalMoves(&list);
-        if (list.len == 0) return if (b.inCheck(b.turn))
+        if (!b.hasLegalMove()) return if (b.inCheck(b.turn))
             .{ .winner = b.turn.other(), .ending = .checkmate }
         else
             .{ .winner = null, .ending = .stalemate };

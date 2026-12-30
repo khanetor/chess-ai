@@ -271,3 +271,11 @@ test "the king castles when moved two squares or onto its rook" {
     try std.testing.expectEqual(Move{ .from = 4, .to = 6 }, v.target(&b, 7).?);
     try std.testing.expectEqual(null, v.target(&b, 1));
 }
+
+test "letting go of a selection also ends the drag" {
+    var v: View = .{ .selected = 12, .dragging = true, .hop_count = 1 };
+    v.deselect();
+    try std.testing.expectEqual(null, v.selected);
+    try std.testing.expect(!v.dragging);
+    try std.testing.expect(v.busy());
+}

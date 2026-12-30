@@ -39,7 +39,8 @@ pub fn shortlist(arena: Allocator, b: *const Board, lines: *const search.Lines, 
 
 fn outcome(arena: Allocator, b: *const Board, line: *const search.Line) Allocator.Error![]const u8 {
     if (!line.exact) return "Weaker";
-    if (line.repeats) return "Draw";
+    if (line.repeats > 1) return "Draw";
+    if (line.repeats == 1) return "Repeats";
     if (line.mateIn()) |n| {
         if (n > 0) return std.fmt.allocPrint(arena, "Mate in {d}", .{n});
         return std.fmt.allocPrint(arena, "Mated in {d}", .{-n});
@@ -186,7 +187,8 @@ pub fn describe(b: *const Board, line: *const search.Line, w: *Writer) Writer.Er
     try w.writeAll(". ");
 
     if (!line.exact) return w.writeAll("Much weaker than the best move.");
-    if (line.repeats) return w.writeAll("Repeats an earlier position, which leads to a draw.");
+    if (line.repeats > 1) return w.writeAll("Repeats the same position for the third time, which is a draw.");
+    if (line.repeats == 1) try w.writeAll("Goes back to an earlier position and makes no progress. ");
     if (line.mateIn()) |n| {
         if (n == 1) return w.writeAll("This is checkmate and wins the game now.");
         if (n > 0) return w.print("This forces checkmate in {d} moves.", .{n});

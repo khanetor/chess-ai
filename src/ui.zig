@@ -101,14 +101,24 @@ pub fn beginFrame(in: Input) void {
     const h: f32 = @floatFromInt(rl.getScreenHeight());
     zoom = @min(w / width, h / height);
     offset = .{ .x = (w - width * zoom) / 2, .y = (h - height * zoom) / 2 };
-    input = in;
+    advance(in);
     input.mouse = .{ .x = (in.mouse.x - offset.x) / zoom, .y = (in.mouse.y - offset.y) / zoom };
+}
+
+fn advance(in: Input) void {
+    input = in;
     frame_step = @min(in.dt, 1.0 / 30.0);
     time += frame_step;
     for (&springs) |*s| {
         s.speed += ((1 - s.scale) * 420 - s.speed * 20) * frame_step;
         s.scale += s.speed * frame_step;
     }
+}
+
+test "a slow frame limits animation but not the time charged to the clock" {
+    advance(.{ .dt = 2 });
+    try std.testing.expectEqual(@as(f32, 2), input.dt);
+    try std.testing.expectEqual(@as(f32, 1.0 / 30.0), frame_step);
 }
 
 pub fn beginCanvas() void {

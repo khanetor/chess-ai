@@ -270,7 +270,7 @@ pub const App = struct {
     fn modelButton(a: *App, gpa: Allocator, io: Io, r: ui.Rect, label: []const u8, role: connection.Role) void {
         var buf: [200]u8 = undefined;
         const name = a.ai.model(role) orelse {
-            const text = if (a.ai.known == null) "Looking for models..." else "No model found. Tap to fix";
+            const text = if (a.ai.known == null) "Looking for models..." else if (a.ai.failure(role) != null) "Not connected. Tap to fix" else "No model found. Tap to fix";
             if (ui.button(r, text, ui.red, a.ai.known != null)) a.openSettings(gpa, io);
             return;
         };
@@ -479,7 +479,7 @@ pub const App = struct {
     fn hintList(a: *App, io: Io, r: ui.Rect) void {
         ui.pit(r);
         const t = a.hint orelse {
-            const text = if (a.ai.model(.brain) != null) "Tap HINT to see the best moves" else "Hints need a decision model. Choose one in AI settings on the menu.";
+            const text = if (a.ai.model(.brain) != null) "Tap HINT to see the best moves" else a.ai.failure(.brain) orelse "Hints need a decision model. Choose one in AI settings on the menu.";
             _ = ui.paragraph(text, rect(r.x + 18, r.y + 16, r.width - 36, r.height), 21, ui.cream.fade(0.85));
             return;
         };
@@ -505,7 +505,7 @@ pub const App = struct {
         ui.pit(r);
         const inner = rect(r.x + 18, r.y + 14, r.width - 36, r.height - 28);
         const t = a.advice orelse {
-            const text = if (a.ai.model(.coach) != null) "Tap EXPLAIN and the coach will tell you why" else "The coach needs a language model. Choose one in AI settings on the menu.";
+            const text = if (a.ai.model(.coach) != null) "Tap EXPLAIN and the coach will tell you why" else a.ai.failure(.coach) orelse "The coach needs a language model. Choose one in AI settings on the menu.";
             _ = ui.paragraph(text, inner, 21, ui.cream.fade(0.85));
             return;
         };
@@ -675,3 +675,14 @@ pub const App = struct {
         if (ui.button(rect(728, 496, 156, 66), "MENU", ui.yellow, true)) try a.goHome(gpa, io);
     }
 };
+
+test "only a real change to the practice board drops en passant" {
+    var a: App = undefined;
+    a.view = .{};
+    a.setup = try .parseFen("8/8/8/3pP3/8/8/8/K6k w - d6 0 2");
+    a.place(0, .{ .color = .white, .kind = .king });
+    a.place(20, null);
+    try std.testing.expectEqual(@as(?chess.Square, 43), a.setup.ep);
+    a.place(20, .{ .color = .white, .kind = .knight });
+    try std.testing.expectEqual(null, a.setup.ep);
+}

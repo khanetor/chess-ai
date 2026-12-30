@@ -160,10 +160,13 @@ pub const Task = struct {
     fn explainError(err: anyerror) []const u8 {
         return switch (err) {
             error.ConnectionRefused => "Nothing answers at this address. Is Ollama running?",
+            error.ReadFailed, error.WriteFailed, error.HttpConnectionClosing, error.ConnectionResetByPeer => "The connection was lost. Try again.",
             error.UnknownHostName, error.NameServerFailure => "This server name does not exist.",
             error.InvalidUrl => "The address must look like http://localhost:11434",
             error.OutOfMemory => "Out of memory.",
             error.StreamTooLong => "The server's answer is too large.",
+            error.AnswerTooLong => "The answer got too long and was cut off.",
+            error.Interrupted => "The answer stopped halfway. Try again.",
             error.TooComplex => "This position is too complex to analyse in time.",
             error.SyntaxError, error.UnexpectedToken, error.MissingField, error.MissingAnswer, error.UnexpectedEndOfInput => "The answer is not from a System One model.",
             else => @errorName(err),
@@ -230,24 +233,31 @@ pub const Task = struct {
 
         var scratch: std.heap.ArenaAllocator = .init(gpa);
         defer scratch.deinit();
-        while (try reader.takeDelimiter('\n')) |line| {
+        while (reader.takeDelimiter('\n') catch |err| switch (err) {
+            error.ReadFailed => return error.Interrupted,
+            error.StreamTooLong => return error.StreamTooLong,
+        }) |line| {
             _ = scratch.reset(.retain_capacity);
             const Chunk = struct {
-                message: struct { content: []const u8 = "" } = .{},
+                message: struct { content: []const u8 = "", thinking: []const u8 = "" } = .{},
+                done: bool = false,
                 @"error": std.json.Value = .null,
             };
             const chunk = try std.json.parseFromSliceLeaky(Chunk, scratch.allocator(), line, .{ .ignore_unknown_fields = true });
             if (chunk.@"error" != .null) return t.fail(arena, .{ .status = status, .body = line });
-            t.append(chunk.message.content);
-            t.last_heard.store(Io.Timestamp.now(io, .awake).toMilliseconds(), .monotonic);
+            try t.append(chunk.message.content);
+            if (chunk.message.content.len + chunk.message.thinking.len > 0)
+                t.last_heard.store(Io.Timestamp.now(io, .awake).toMilliseconds(), .monotonic);
+            if (chunk.done) return;
         }
+        return error.Interrupted;
     }
 
-    fn append(t: *Task, piece: []const u8) void {
+    fn append(t: *Task, piece: []const u8) error{AnswerTooLong}!void {
         const at = t.text_len.load(.monotonic);
-        const n = @min(piece.len, t.text.len - at);
-        @memcpy(t.text[at..][0..n], piece[0..n]);
-        t.text_len.store(at + n, .release);
+        if (piece.len > t.text.len - at) return error.AnswerTooLong;
+        @memcpy(t.text[at..][0..piece.len], piece);
+        t.text_len.store(at + piece.len, .release);
     }
 
     fn fail(t: *Task, arena: Allocator, reply: Reply) error{ RequestFailed, OutOfMemory } {
@@ -353,7 +363,7 @@ fn contains(list: std.json.Array, wanted: []const u8) bool {
 }
 
 fn preferFirst(names: [][]const u8, wanted: []const []const u8) void {
-    std.sort.insertion([]const u8, names, wanted, struct {
+    std.sort.block([]const u8, names, wanted, struct {
         fn rankOf(list: []const []const u8, name: []const u8) usize {
             for (list, 0..) |w, i| if (std.mem.startsWith(u8, name, w)) return i;
             return list.len;
@@ -420,11 +430,21 @@ test "server addresses" {
     try std.testing.expect(!(Server{ .url = "http://localhost:1", .token = "x" }).exposesToken());
 }
 
+const endless = "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n";
+
+fn chatReply(comptime body: []const u8) []const u8 {
+    return "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n" ++ body;
+}
+
+fn finish(t: *Task, io: Io) !void {
+    while (!t.finished(io)) try io.sleep(.fromMilliseconds(2), .awake);
+}
+
 const FakeServer = struct {
     listener: Io.net.Server,
     replies: []const []const u8,
-    seen: [7][1024]u8 = undefined,
-    seen_len: [7]usize = @splat(0),
+    seen: [8][1024]u8 = undefined,
+    seen_len: [8]usize = @splat(0),
 
     fn serve(s: *FakeServer, io: Io) !void {
         for (s.replies, 0..) |reply, i| {
@@ -444,6 +464,7 @@ const FakeServer = struct {
             var out: [1024]u8 = undefined;
             var writer = stream.writer(io, &out);
             try writer.interface.writeAll(reply);
+            if (std.mem.eql(u8, reply, endless)) writer.interface.splatByteAll('x', max_reply + 1) catch continue;
             try writer.interface.flush();
         }
     }
@@ -458,9 +479,11 @@ test "discovery against a server that misbehaves" {
     const missing = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
     const moved = "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
 
-    const huge = std.fmt.comptimePrint("HTTP/1.1 500 Oops\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n", .{max_reply + 1}) ++ @as([1024]u8, @splat('x'));
+    const hello = "{\"message\":{\"content\":\"Hello\"},\"done\":false}\n";
+    const whole = comptime chatReply(hello ++ "{\"message\":{\"content\":\" there\"},\"done\":true}\n");
+    const half = comptime chatReply(hello);
 
-    var fake: FakeServer = .{ .listener = try address.listen(io, .{}), .replies = &.{ missing, ok, moved, moved, huge, huge, "" } };
+    var fake: FakeServer = .{ .listener = try address.listen(io, .{}), .replies = &.{ missing, ok, moved, moved, endless, whole, half, "" } };
     defer fake.listener.deinit(io);
     var serving = try io.concurrent(FakeServer.serve, .{ &fake, io });
     defer serving.cancel(io) catch {};
@@ -472,20 +495,33 @@ test "discovery against a server that misbehaves" {
     };
     const good = try Task.start(gpa, io, server, .models, &.{.initial}, "");
     defer good.destroy(gpa, io);
-    while (!good.finished(io)) try io.sleep(.fromMilliseconds(2), .awake);
+    try finish(good, io);
     try std.testing.expectEqual(null, good.failure);
     try expectNames(&.{"jev"}, good.models.brains);
     for (0..2) |i| try std.testing.expect(std.mem.indexOf(u8, fake.seen[i][0..fake.seen_len[i]], "authorization: Bearer secret") != null);
 
     const redirected = try Task.start(gpa, io, server, .models, &.{.initial}, "");
     defer redirected.destroy(gpa, io);
-    while (!redirected.finished(io)) try io.sleep(.fromMilliseconds(2), .awake);
+    try finish(redirected, io);
     try std.testing.expectEqualStrings("This address redirects elsewhere. Enter the final address.", redirected.failure.?);
 
     const flooded = try Task.start(gpa, io, server, .models, &.{.initial}, "");
     defer flooded.destroy(gpa, io);
-    while (!flooded.finished(io)) try io.sleep(.fromMilliseconds(2), .awake);
-    try std.testing.expect(flooded.failure != null);
+    try finish(flooded, io);
+    try std.testing.expectEqualStrings("The server's answer is too large.", flooded.failure.?);
+
+    const mate = [_]chess.Board{try .parseFen("6k1/5ppp/8/8/8/8/8/R6K w - - 0 1")};
+    const complete = try Task.start(gpa, io, server, .explain, &mate, "m");
+    defer complete.destroy(gpa, io);
+    try finish(complete, io);
+    try std.testing.expectEqual(null, complete.failure);
+    try std.testing.expectEqualStrings("Hello there", complete.written());
+
+    const cut = try Task.start(gpa, io, server, .explain, &mate, "m");
+    defer cut.destroy(gpa, io);
+    try finish(cut, io);
+    try std.testing.expectEqualStrings("The answer stopped halfway. Try again.", cut.failure.?);
+    try std.testing.expectEqualStrings("Hello", cut.written());
 
     const silent = try Task.start(gpa, io, server, .models, &.{.initial}, "");
     defer silent.destroy(gpa, io);

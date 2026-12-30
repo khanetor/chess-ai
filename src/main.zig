@@ -65,4 +65,6 @@ test {
     _ = @import("settings.zig");
     _ = @import("connection.zig");
     _ = @import("view.zig");
+    _ = @import("ui.zig");
+    _ = @import("app.zig");
 }
