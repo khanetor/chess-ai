@@ -1,0 +1,237 @@
+const std = @import("std");
+const chess = @import("chess.zig");
+const search = @import("search.zig");
+const Board = chess.Board;
+const Writer = std.Io.Writer;
+const Allocator = std.mem.Allocator;
+
+pub const max_candidates = 8;
+
+pub const Candidate = struct {
+    line: search.Line,
+    san: []const u8,
+    facts: []const u8,
+    outcome: []const u8,
+    rating: ?f32 = null,
+};
+
+pub fn shortlist(arena: Allocator, b: *const Board, lines: *const search.Lines) Allocator.Error![]Candidate {
+    const out = try arena.alloc(Candidate, @min(lines.len, max_candidates));
+    for (out, lines.slice()[0..out.len]) |*c, *line| {
+        var facts: Writer.Allocating = .init(arena);
+        describe(b, line, &facts.writer) catch return error.OutOfMemory;
+        var buf: [12]u8 = undefined;
+        c.* = .{
+            .line = line.*,
+            .san = try arena.dupe(u8, b.san(line.move, &buf)),
+            .facts = std.mem.trimEnd(u8, facts.written(), " "),
+            .outcome = try outcome(arena, b, line),
+        };
+    }
+    return out;
+}
+
+fn outcome(arena: Allocator, b: *const Board, line: *const search.Line) Allocator.Error![]const u8 {
+    if (line.mateIn()) |n| {
+        if (n > 0) return std.fmt.allocPrint(arena, "Mate in {d}", .{n});
+        return std.fmt.allocPrint(arena, "Mated in {d}", .{-n});
+    }
+    const swing = @divTrunc(materialSwing(b, line) + @as(i32, if (materialSwing(b, line) < 0) -50 else 50), 100);
+    if (swing == 0) return "Level";
+    return std.fmt.allocPrint(arena, "{s} {d} pts", .{ if (swing > 0) "Wins" else "Loses", @abs(swing) });
+}
+
+const levels = [_][]const u8{
+    "Terrible: loses material or the game",
+    "Poor: achieves nothing",
+    "Decent: safe and useful",
+    "Strong: wins material or improves the position a lot",
+    "Winning: checkmate or decisive gain",
+};
+
+pub fn ratingRequest(arena: Allocator, model: []const u8, b: *const Board, candidates: []const Candidate) Allocator.Error![]u8 {
+    var out: Writer.Allocating = .init(arena);
+    writeRatingRequest(arena, &out.writer, model, b, candidates) catch return error.OutOfMemory;
+    return out.written();
+}
+
+fn writeRatingRequest(arena: Allocator, w: *Writer, model: []const u8, b: *const Board, candidates: []const Candidate) !void {
+    var fen: [100]u8 = undefined;
+    var js: std.json.Stringify = .{ .writer = w };
+    try js.beginObject();
+    try js.objectField("model");
+    try js.write(model);
+    try js.objectField("state");
+    try js.write(.{ .game = "chess", .side_to_move = b.turn.name(), .fen = b.writeFen(&fen) });
+    try js.objectField("questions");
+    try js.beginObject();
+    for (candidates, 0..) |c, i| {
+        try js.objectField(try std.fmt.allocPrint(arena, "m{d}", .{i}));
+        try js.write(.{
+            .type = "score",
+            .instructions = try std.fmt.allocPrint(arena, "Rate this chess move for {s}: {s}. {s}", .{ b.turn.name(), c.san, c.facts }),
+            .criteria = levels,
+        });
+    }
+    try js.endObject();
+    try js.endObject();
+}
+
+pub fn applyRatings(arena: Allocator, body: []const u8, candidates: []Candidate) !void {
+    const Reply = struct {
+        answers: std.json.ArrayHashMap(struct { score: f32 }),
+    };
+    const reply = try std.json.parseFromSliceLeaky(Reply, arena, body, .{ .ignore_unknown_fields = true });
+    for (candidates, 0..) |*c, i| {
+        const answer = reply.answers.map.get(try std.fmt.allocPrint(arena, "m{d}", .{i})) orelse return error.MissingAnswer;
+        c.rating = std.math.clamp(answer.score / (levels.len - 1), 0, 1);
+    }
+    std.sort.insertion(Candidate, candidates, {}, struct {
+        fn before(_: void, x: Candidate, y: Candidate) bool {
+            return x.rating.? > y.rating.?;
+        }
+    }.before);
+}
+
+const coach_rules =
+    \\You are a friendly chess coach helping a student solve a position.
+    \\Every fact below was checked by a chess engine. Rely only on these facts and never invent moves, pieces, threats or variations.
+    \\Explain in plain English, in at most 130 words:
+    \\1. The best move and the idea behind it.
+    \\2. What happens next, following the given line.
+    \\3. Why one tempting alternative is worse.
+    \\Write short paragraphs of plain text without markdown, headings or symbols.
+;
+
+pub fn coachRequest(arena: Allocator, model: []const u8, b: *const Board, candidates: []const Candidate) Allocator.Error![]u8 {
+    var prompt: Writer.Allocating = .init(arena);
+    writeCoachPrompt(&prompt.writer, b, candidates) catch return error.OutOfMemory;
+    return std.json.Stringify.valueAlloc(arena, .{
+        .model = model,
+        .stream = true,
+        .think = false,
+        .messages = .{
+            .{ .role = "system", .content = coach_rules },
+            .{ .role = "user", .content = prompt.written() },
+        },
+    }, .{});
+}
+
+fn writeCoachPrompt(w: *Writer, b: *const Board, candidates: []const Candidate) !void {
+    var fen: [100]u8 = undefined;
+    try w.print("{s} to move. FEN: {s}\n", .{ b.turn.name(), b.writeFen(&fen) });
+    if (b.inCheck(b.turn)) try w.print("{s} is in check.\n", .{b.turn.name()});
+    for ([_]chess.Color{ .white, .black }) |color| {
+        try w.print("{s} pieces:", .{color.name()});
+        for (b.squares, 0..) |maybe, i| if (maybe) |p| {
+            if (p.color == color) try w.print(" {s} {s},", .{ @tagName(p.kind), &chess.squareName(@intCast(i)) });
+        };
+        try w.writeByte('\n');
+    }
+    var best: usize = 0;
+    for (candidates, 0..) |c, i| if (c.line.score > candidates[best].line.score) {
+        best = i;
+    };
+    try w.print("\nBest move: {s}. {s}\nLine: ", .{ candidates[best].san, candidates[best].facts });
+    try writeLine(w, b, &candidates[best].line);
+    try w.writeAll("\n\nAlternatives, all weaker or equal:\n");
+    for (candidates, 0..) |c, i| {
+        if (i == best) continue;
+        try w.print("{s}. {s} Line: ", .{ c.san, c.facts });
+        try writeLine(w, b, &c.line);
+        try w.writeByte('\n');
+    }
+}
+
+fn writeLine(w: *Writer, b: *const Board, line: *const search.Line) !void {
+    var at = b.*;
+    for (line.pv[0..@min(line.pv_len, 6)]) |m| {
+        var buf: [12]u8 = undefined;
+        try w.print("{s} {s}, ", .{ at.turn.name(), at.san(m, &buf) });
+        at = at.apply(m);
+    }
+}
+
+pub fn materialSwing(b: *const Board, line: *const search.Line) i32 {
+    var at = b.*;
+    for (line.pv[0..line.pv_len]) |m| at = at.apply(m);
+    const us = b.turn;
+    return (search.material(&at, us) - search.material(&at, us.other())) - (search.material(b, us) - search.material(b, us.other()));
+}
+
+fn kindName(k: chess.Kind) []const u8 {
+    return @tagName(k);
+}
+
+pub fn describe(b: *const Board, line: *const search.Line, w: *Writer) Writer.Error!void {
+    const m = line.move;
+    const us = b.turn;
+    const piece = b.squares[m.from].?;
+    const next = b.apply(m);
+    const from = chess.squareName(m.from);
+    const to = chess.squareName(m.to);
+
+    if (b.isCastle(m)) {
+        try w.writeAll("Castles, moving the king to safety");
+    } else {
+        try w.print("Moves the {s} from {s} to {s}", .{ kindName(piece.kind), &from, &to });
+        if (b.captured(m)) |victim| try w.print(", capturing a {s}", .{kindName(victim)});
+        if (m.promo) |k| try w.print(", promoting to a {s}", .{kindName(k)});
+    }
+    try w.writeAll(". ");
+
+    if (line.mateIn()) |n| {
+        if (n == 1) return w.writeAll("This is checkmate and wins the game now.");
+        if (n > 0) return w.print("This forces checkmate in {d} moves.", .{n});
+        return w.print("This is a blunder: the opponent can force checkmate in {d}.", .{-n});
+    }
+    if (next.inCheck(next.turn)) try w.writeAll("Gives check. ");
+
+    const swing = materialSwing(b, line);
+    if (swing >= 80) {
+        try w.print("Wins about {d} points of material. ", .{@divTrunc(swing + 50, 100)});
+    } else if (swing <= -80) {
+        try w.print("Loses about {d} points of material. ", .{@divTrunc(-swing + 50, 100)});
+    } else try w.writeAll("Keeps material even. ");
+
+    const home: u3 = if (us == .white) 0 else 7;
+    if ((piece.kind == .knight or piece.kind == .bishop) and chess.rankOf(m.from) == home and chess.rankOf(m.to) != home)
+        try w.writeAll("Develops a new piece. ");
+    const centre = m.to == 27 or m.to == 28 or m.to == 35 or m.to == 36;
+    if (centre) try w.writeAll("Takes space in the centre. ");
+    if (piece.kind == .king and !b.isCastle(m) and @as(u4, @bitCast(b.castling)) != 0 and !b.inCheck(us))
+        try w.writeAll("Gives up the right to castle. ");
+    if (b.attacked(m.from, us.other()) and !next.attacked(m.to, us.other())) try w.writeAll("Moves the piece out of danger. ");
+}
+
+fn testShortlist(arena: Allocator, b: *const Board) ![]Candidate {
+    var lines: search.Lines = .{};
+    try search.analyze(std.testing.io, b, .fromSeconds(60), 3, &lines);
+    return shortlist(arena, b, &lines);
+}
+
+test "ratings reorder the shortlist" {
+    var state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    const b = try Board.parseFen("7k/8/8/8/8/8/8/K6R b - - 0 1");
+    const list = try testShortlist(arena, &b);
+    try std.testing.expectEqual(@as(usize, 2), list.len);
+    const second = list[1].san;
+    try applyRatings(arena, "{\"answers\":{\"m0\":{\"type\":\"score\",\"score\":1.0},\"m1\":{\"type\":\"score\",\"score\":3}},\"usage\":{}}", list);
+    try std.testing.expectEqualStrings(second, list[0].san);
+    try std.testing.expectEqual(@as(?f32, 0.75), list[0].rating);
+    try std.testing.expectError(error.MissingAnswer, applyRatings(arena, "{\"answers\":{}}", list));
+}
+
+test "coach prompt names the mate and the line" {
+    var state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    const b = try Board.parseFen("6k1/5ppp/8/8/8/8/8/R6K w - - 0 1");
+    const list = try testShortlist(arena, &b);
+    try std.testing.expectEqualStrings("Mate in 1", list[0].outcome);
+    const body = try coachRequest(arena, "m", &b, list);
+    try std.testing.expect(std.mem.indexOf(u8, body, "Best move: Ra8#") != null);
+    try std.testing.expect(std.mem.indexOf(u8, body, "Line: White Ra8#") != null);
+}
