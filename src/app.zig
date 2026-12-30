@@ -76,13 +76,13 @@ pub const App = struct {
     }
 
     fn askBrain(a: *App, gpa: Allocator, io: Io) !void {
-        const next = try Task.start(gpa, io, a.ai.server(.brain), .rank, a.game.board().*, a.ai.settings.brain.get());
+        const next = try Task.start(gpa, io, a.ai.server(.brain), .rank, a.game.positions.items, a.ai.settings.brain.get());
         if (a.hint) |old| old.destroy(gpa, io);
         a.hint = next;
     }
 
     fn askCoach(a: *App, gpa: Allocator, io: Io) !void {
-        const next = try Task.start(gpa, io, a.ai.server(.coach), .explain, a.game.board().*, a.ai.settings.coach.get());
+        const next = try Task.start(gpa, io, a.ai.server(.coach), .explain, a.game.positions.items, a.ai.settings.coach.get());
         if (a.advice) |old| old.destroy(gpa, io);
         a.advice = next;
         a.text_scroll = 0;

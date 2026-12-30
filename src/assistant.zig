@@ -84,6 +84,7 @@ pub const Task = struct {
     job: Job,
     server: Server = undefined,
     board: chess.Board,
+    earlier: []const chess.Board = &.{},
     model: []const u8 = undefined,
 
     failure: ?[]const u8 = null,
@@ -94,14 +95,15 @@ pub const Task = struct {
     text: [16 * 1024]u8 = undefined,
     text_len: std.atomic.Value(usize) = .init(0),
 
-    pub fn start(gpa: Allocator, io: Io, server: Server, job: Job, board: chess.Board, model: []const u8) Allocator.Error!*Task {
+    pub fn start(gpa: Allocator, io: Io, server: Server, job: Job, positions: []const chess.Board, model: []const u8) Allocator.Error!*Task {
         const t = try gpa.create(Task);
         errdefer gpa.destroy(t);
-        t.* = .{ .job = job, .board = board, .last_heard = .init(Io.Timestamp.now(io, .awake).toMilliseconds()) };
+        t.* = .{ .job = job, .board = positions[positions.len - 1], .last_heard = .init(Io.Timestamp.now(io, .awake).toMilliseconds()) };
         var arena = t.arena.promote(gpa);
         errdefer arena.deinit();
         t.server = .{ .url = try arena.allocator().dupe(u8, server.url), .token = try arena.allocator().dupe(u8, server.token) };
         t.model = try arena.allocator().dupe(u8, model);
+        t.earlier = try arena.allocator().dupe(chess.Board, positions[0 .. positions.len - 1]);
         t.arena = arena.state;
         t.future = io.concurrent(run, .{ t, gpa, io }) catch |err| switch (err) {
             error.ConcurrencyUnavailable => {
@@ -200,7 +202,7 @@ pub const Task = struct {
 
     fn analyze(t: *Task, arena: Allocator, io: Io, budget: Io.Duration, worst: i32) !void {
         var lines: search.Lines = .{};
-        try search.analyze(io, &t.board, budget, 12, &lines);
+        try search.analyze(io, &t.board, t.earlier, budget, 12, &lines);
         t.candidates = try brain.shortlist(arena, &t.board, &lines, worst);
     }
 
@@ -468,24 +470,24 @@ test "discovery against a server that misbehaves" {
         .url = try std.fmt.bufPrint(&url, "http://127.0.0.1:{d}", .{fake.listener.socket.address.getPort()}),
         .token = "secret",
     };
-    const good = try Task.start(gpa, io, server, .models, .initial, "");
+    const good = try Task.start(gpa, io, server, .models, &.{.initial}, "");
     defer good.destroy(gpa, io);
     while (!good.finished(io)) try io.sleep(.fromMilliseconds(2), .awake);
     try std.testing.expectEqual(null, good.failure);
     try expectNames(&.{"jev"}, good.models.brains);
     for (0..2) |i| try std.testing.expect(std.mem.indexOf(u8, fake.seen[i][0..fake.seen_len[i]], "authorization: Bearer secret") != null);
 
-    const redirected = try Task.start(gpa, io, server, .models, .initial, "");
+    const redirected = try Task.start(gpa, io, server, .models, &.{.initial}, "");
     defer redirected.destroy(gpa, io);
     while (!redirected.finished(io)) try io.sleep(.fromMilliseconds(2), .awake);
     try std.testing.expectEqualStrings("This address redirects elsewhere. Enter the final address.", redirected.failure.?);
 
-    const flooded = try Task.start(gpa, io, server, .models, .initial, "");
+    const flooded = try Task.start(gpa, io, server, .models, &.{.initial}, "");
     defer flooded.destroy(gpa, io);
     while (!flooded.finished(io)) try io.sleep(.fromMilliseconds(2), .awake);
     try std.testing.expect(flooded.failure != null);
 
-    const silent = try Task.start(gpa, io, server, .models, .initial, "");
+    const silent = try Task.start(gpa, io, server, .models, &.{.initial}, "");
     defer silent.destroy(gpa, io);
     while (!silent.finishedWithin(io, .fromMilliseconds(150))) try io.sleep(.fromMilliseconds(2), .awake);
     try std.testing.expectEqualStrings("The server stopped answering.", silent.failure.?);

@@ -39,6 +39,7 @@ pub fn shortlist(arena: Allocator, b: *const Board, lines: *const search.Lines, 
 
 fn outcome(arena: Allocator, b: *const Board, line: *const search.Line) Allocator.Error![]const u8 {
     if (!line.exact) return "Weaker";
+    if (line.repeats) return "Draw";
     if (line.mateIn()) |n| {
         if (n > 0) return std.fmt.allocPrint(arena, "Mate in {d}", .{n});
         return std.fmt.allocPrint(arena, "Mated in {d}", .{-n});
@@ -185,6 +186,7 @@ pub fn describe(b: *const Board, line: *const search.Line, w: *Writer) Writer.Er
     try w.writeAll(". ");
 
     if (!line.exact) return w.writeAll("Much weaker than the best move.");
+    if (line.repeats) return w.writeAll("Repeats an earlier position, which leads to a draw.");
     if (line.mateIn()) |n| {
         if (n == 1) return w.writeAll("This is checkmate and wins the game now.");
         if (n > 0) return w.print("This forces checkmate in {d} moves.", .{n});
@@ -211,7 +213,7 @@ pub fn describe(b: *const Board, line: *const search.Line, w: *Writer) Writer.Er
 
 fn testShortlist(arena: Allocator, b: *const Board) ![]Candidate {
     var lines: search.Lines = .{};
-    try search.analyze(std.testing.io, b, .fromSeconds(60), 3, &lines);
+    try search.analyze(std.testing.io, b, &.{}, .fromSeconds(60), 3, &lines);
     return shortlist(arena, b, &lines, search.margin);
 }
 
@@ -220,7 +222,7 @@ test "blunders are never offered" {
     defer state.deinit();
     const b = try Board.parseFen("r1b1kbnr/ppp2ppp/2nq4/1N2p3/3P4/5N2/PPP1BPPP/R1BQ1RK1 b kq - 1 8");
     var lines: search.Lines = .{};
-    try search.analyze(std.testing.io, &b, .fromSeconds(60), 3, &lines);
+    try search.analyze(std.testing.io, &b, &.{}, .fromSeconds(60), 3, &lines);
     const list = try shortlist(state.allocator(), &b, &lines, playable);
     try std.testing.expect(list.len > 0);
     for (list) |c| {

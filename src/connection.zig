@@ -75,7 +75,7 @@ pub const Connection = struct {
 
     pub fn refresh(c: *Connection, gpa: Allocator, io: Io) Allocator.Error!void {
         if (c.search != null or c.editing) return;
-        c.search = try Task.start(gpa, io, c.server(.brain), .models, .initial, "");
+        c.search = try Task.start(gpa, io, c.server(.brain), .models, &.{.initial}, "");
     }
 
     pub fn server(c: *const Connection, role: Role) Server {
@@ -152,7 +152,7 @@ test "a failed refresh keeps the models that were found" {
     var c: Connection = .{};
     defer c.close(gpa, io);
     try c.settings.url.set("junk");
-    c.known = try Task.start(gpa, io, .{ .url = "junk" }, .models, .initial, "");
+    c.known = try Task.start(gpa, io, .{ .url = "junk" }, .models, &.{.initial}, "");
     while (!c.known.?.finished(io)) try io.sleep(.fromMilliseconds(1), .awake);
     c.known.?.failure = null;
     c.known.?.models.brains = &.{"tev1:4b"};
