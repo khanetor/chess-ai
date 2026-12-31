@@ -16,7 +16,7 @@ Get the latest build from [Releases](https://github.com/khanetor/chess-ai/releas
 
 - **2 Players**: share one board, with or without a chess clock. Presets run from 1 + 0 bullet to 90 + 30 classical, as minutes plus seconds added per move.
 - **VS AI**: play against a decision model.
-- **Practice**: place any pieces or paste a FEN, then solve the position. You move both sides. HINT shows what to play, EXPLAIN tells you why.
+- **Practice**: place any pieces, paste a FEN or pick one of 12 famous positions, such as the smothered mate or the Saavedra position. Then solve it. You move both sides. HINT shows what to play, EXPLAIN tells you why.
 
 Move by dragging or by tapping a piece and then a square. To castle, move the king two squares or onto the rook.
 

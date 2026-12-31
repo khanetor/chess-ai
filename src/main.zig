@@ -67,4 +67,5 @@ test {
     _ = @import("view.zig");
     _ = @import("ui.zig");
     _ = @import("app.zig");
+    _ = @import("positions.zig");
 }

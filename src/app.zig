@@ -5,6 +5,7 @@ const games = @import("game.zig");
 const ui = @import("ui.zig");
 const view = @import("view.zig");
 const connection = @import("connection.zig");
+const positions = @import("positions.zig");
 const SettingsScreen = @import("settings_screen.zig").SettingsScreen;
 const Task = @import("assistant.zig").Task;
 const Allocator = std.mem.Allocator;
@@ -14,7 +15,7 @@ const Move = chess.Move;
 const Color = chess.Color;
 const rect = ui.rect;
 
-const Screen = enum { menu, play, editor, settings };
+const Screen = enum { menu, play, editor, positions, settings };
 const Mode = enum { two_players, versus_ai, practice };
 const Side = enum { white, random, black };
 const Brush = union(enum) { piece: chess.Piece, eraser };
@@ -161,6 +162,7 @@ pub const App = struct {
             .menu => try a.menu(gpa, io),
             .play => try a.play(gpa, io),
             .editor => try a.editor(gpa, io),
+            .positions => try a.famousPositions(gpa, io),
             .settings => if (a.settings.frame(gpa, io, &a.ai) == .done) {
                 a.saveSettings(io);
                 a.screen = .menu;
@@ -575,7 +577,7 @@ pub const App = struct {
         a.castlingButton(3, "B O-O-O", "bq");
 
         if (ui.button(rect(x1, 448, half, 58), "CLEAR", ui.blue, true)) a.setup = .{};
-        if (ui.button(rect(x2, 448, half, 58), "START POSITION", ui.blue, true)) a.setup = .initial;
+        if (ui.button(rect(x2, 448, half, 58), "FAMOUS POSITIONS", ui.green, true)) a.screen = .positions;
         if (ui.button(rect(x1, 522, half, 58), "PASTE FEN", ui.blue, true)) {
             if (Board.parseFen(ui.clipboard() orelse "")) |b| {
                 a.setup = b;
@@ -588,18 +590,42 @@ pub const App = struct {
         }
         if (ui.button(rect(x1, 596, half, 58), "FLIP", ui.blue, true)) a.view.flipped = !a.view.flipped;
         if (ui.button(rect(x2, 596, half, 58), "MENU", ui.blue, true)) return a.goHome(gpa, io);
-        if (ui.button(rect(x1, 676, side_w - 44, 88), "SOLVE IT!", ui.yellow, true)) {
-            if (a.setup.validate()) |_| {
-                a.mode = .practice;
-                try a.startGame(gpa, io, a.setup);
-            } else |err| a.say(switch (err) {
-                error.MissingKing => "Both sides need a king",
-                error.TooManyKings => "Only one king per side",
-                error.TooManyPieces => "At most 16 pieces per side",
-                error.PawnOnLastRank => "Pawns cannot stand on the first or last row",
-                error.OpponentInCheck => "The side that just moved is in check",
-            });
+        if (ui.button(rect(x1, 676, side_w - 44, 88), "SOLVE IT!", ui.yellow, true)) try a.solve(gpa, io);
+    }
+
+    fn solve(a: *App, gpa: Allocator, io: Io) !void {
+        if (a.setup.validate()) |_| {
+            a.mode = .practice;
+            try a.startGame(gpa, io, a.setup);
+        } else |err| a.say(switch (err) {
+            error.MissingKing => "Both sides need a king",
+            error.TooManyKings => "Only one king per side",
+            error.TooManyPieces => "At most 16 pieces per side",
+            error.PawnOnLastRank => "Pawns cannot stand on the first or last row",
+            error.OpponentInCheck => "The side that just moved is in check",
+        });
+    }
+
+    fn famousPositions(a: *App, gpa: Allocator, io: Io) !void {
+        a.view.draw(&a.setup, null, &.{});
+        ui.title(if (a.setup.turn == .white) "WHITE TO MOVE" else "BLACK TO MOVE", 372, 26, 28, ui.white, .center);
+        ui.panel(rect(side_x, 14, side_w, 770));
+        ui.title("FAMOUS POSITIONS", side_x + side_w / 2, 26, 38, ui.white, .center);
+
+        const half = (side_w - 60) / 2;
+        const x1 = side_x + 22;
+        const x2 = side_x + 38 + half;
+        for (positions.famous, 0..) |p, i| {
+            const b = p.board();
+            const k = ui.press(rect(if (i % 2 == 0) x1 else x2, 84 + @as(f32, @floatFromInt(i / 2)) * 97, half, 84), true);
+            if (k.clicked) a.setup = b;
+            ui.slab(k.box, if (a.setup.samePosition(&b)) ui.yellow else ui.blue, 14, 7);
+            const cx = k.box.x + k.box.width / 2;
+            ui.titleFit(p.name, cx, k.box.y + 12, 26, half - 20, ui.white, .center);
+            ui.titleFit(p.goal, cx, k.box.y + 45, 19, half - 20, ui.cream, .center);
         }
+        if (ui.button(rect(x1, 676, half, 88), "EDIT", ui.blue, true)) a.screen = .editor;
+        if (ui.button(rect(x2, 676, half, 88), "SOLVE IT!", ui.yellow, true)) try a.solve(gpa, io);
     }
 
     fn castlingButton(a: *App, i: usize, label: []const u8, comptime field: []const u8) void {
