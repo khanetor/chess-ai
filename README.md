@@ -2,6 +2,8 @@
 
 A chess game written in Zig with [raylib](https://github.com/raylib-zig/raylib-zig). Play a friend, play a local AI model, or set up a position and have a coach explain it.
 
+![A rapid chess game against tev1, with both clocks and the move history visible](docs/screenshots/versus-ai.webp)
+
 ## Download
 
 Get the latest build from [Releases](https://github.com/khanetor/chess-ai/releases).
@@ -19,6 +21,19 @@ Get the latest build from [Releases](https://github.com/khanetor/chess-ai/releas
 - **Practice**: place any pieces, paste a FEN or pick one of 12 famous positions, such as the smothered mate or the Saavedra position. Then solve it. You move both sides. HINT shows what to play, EXPLAIN tells you why.
 
 Move by dragging or by tapping a piece and then a square. To castle, move the king two squares or onto the rook.
+
+## Screenshots
+
+| Main menu | Famous positions |
+| - | - |
+| [![Main menu with 2 Players, VS AI, and Practice modes](docs/screenshots/menu.webp)](docs/screenshots/menu.webp) | [![Famous Positions picker previewing the Saavedra endgame](docs/screenshots/famous-positions.webp)](docs/screenshots/famous-positions.webp) |
+
+<details>
+<summary>Practice coach in action (spoils the Opera Game puzzle)</summary>
+
+![Practice mode showing a move arrow and the coach's explanation of the Opera Game mate in two](docs/screenshots/practice-coach.webp)
+
+</details>
 
 ## AI models
 
