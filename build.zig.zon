@@ -1,6 +1,6 @@
 .{
     .name = .chess_ai,
-    .version = "0.1.0",
+    .version = "0.2.0",
     .fingerprint = 0x33b69ba0e28d8ef5,
     .minimum_zig_version = "0.17.1",
     .dependencies = .{
