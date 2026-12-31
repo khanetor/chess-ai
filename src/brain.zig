@@ -113,18 +113,18 @@ const coach_rules =
     \\Write short paragraphs of plain text without markdown, headings or symbols.
 ;
 
-pub fn coachRequest(arena: Allocator, model: []const u8, b: *const Board, candidates: []const Candidate) Allocator.Error![]u8 {
+pub fn coachRequest(arena: Allocator, model: []const u8, b: *const Board, candidates: []const Candidate, skip_thinking: bool) Allocator.Error![]u8 {
     var prompt: Writer.Allocating = .init(arena);
     writeCoachPrompt(&prompt.writer, b, candidates) catch return error.OutOfMemory;
     return std.json.Stringify.valueAlloc(arena, .{
         .model = model,
         .stream = true,
-        .think = false,
+        .reasoning_effort = @as(?[]const u8, if (skip_thinking) "none" else null),
         .messages = .{
             .{ .role = "system", .content = coach_rules },
             .{ .role = "user", .content = prompt.written() },
         },
-    }, .{});
+    }, .{ .emit_null_optional_fields = false });
 }
 
 fn writeCoachPrompt(w: *Writer, b: *const Board, candidates: []const Candidate) !void {
@@ -254,7 +254,7 @@ test "coach prompt names the mate and the line" {
     const b = try Board.parseFen("6k1/5ppp/8/8/8/8/8/R6K w - - 0 1");
     const list = try testShortlist(arena, &b);
     try std.testing.expectEqualStrings("Mate in 1", list[0].outcome);
-    const body = try coachRequest(arena, "m", &b, list);
+    const body = try coachRequest(arena, "m", &b, list, false);
     try std.testing.expect(std.mem.indexOf(u8, body, "Best move: Ra8#") != null);
     try std.testing.expect(std.mem.indexOf(u8, body, "Line: White Ra8#") != null);
 }

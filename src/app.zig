@@ -77,20 +77,20 @@ pub const App = struct {
     }
 
     fn askBrain(a: *App, gpa: Allocator, io: Io) !void {
-        const next = try Task.start(gpa, io, a.ai.server(.brain), .rank, a.game.positions.items, a.ai.settings.brain.get());
+        const next = try Task.start(gpa, io, a.ai.brain.server(), .rank, a.game.positions.items, a.ai.brain.saved.model.get());
         if (a.hint) |old| old.destroy(gpa, io);
         a.hint = next;
     }
 
     fn askCoach(a: *App, gpa: Allocator, io: Io) !void {
-        const next = try Task.start(gpa, io, a.ai.server(.coach), .explain, a.game.positions.items, a.ai.settings.coach.get());
+        const next = try Task.start(gpa, io, a.ai.coach.server(), .explain, a.game.positions.items, a.ai.coach.saved.model.get());
         if (a.advice) |old| old.destroy(gpa, io);
         a.advice = next;
         a.text_scroll = 0;
     }
 
-    fn canAsk(a: *const App, io: Io, role: connection.Role) bool {
-        if (a.game.result != null or a.ai.model(role) == null) return false;
+    fn canAsk(a: *App, io: Io, role: connection.Role) bool {
+        if (a.game.result != null or a.ai.link(role).model() == null) return false;
         const t = (if (role == .brain) a.hint else a.advice) orelse return true;
         return t.failed(io) != null;
     }
@@ -187,7 +187,7 @@ pub const App = struct {
 
         const cards = [_]struct { mode: Mode, name: []const u8, about: []const u8, skin: ui.Skin, pieces: [2]chess.Piece }{
             .{ .mode = .two_players, .name = "2 PLAYERS", .about = "Share the board with a friend", .skin = ui.blue, .pieces = .{ .{ .color = .white, .kind = .knight }, .{ .color = .black, .kind = .knight } } },
-            .{ .mode = .versus_ai, .name = "VS AI", .about = "Fight a local decision model", .skin = ui.red, .pieces = .{ .{ .color = .white, .kind = .pawn }, .{ .color = .black, .kind = .king } } },
+            .{ .mode = .versus_ai, .name = "VS AI", .about = "Fight a decision model", .skin = ui.red, .pieces = .{ .{ .color = .white, .kind = .pawn }, .{ .color = .black, .kind = .king } } },
             .{ .mode = .practice, .name = "PRACTICE", .about = "Set up a position and solve it", .skin = ui.purple, .pieces = .{ .{ .color = .white, .kind = .queen }, .{ .color = .white, .kind = .rook } } },
         };
         for (cards, 0..) |c, i| {
@@ -231,7 +231,7 @@ pub const App = struct {
             },
         }
 
-        const ready = a.mode != .versus_ai or a.ai.model(.brain) != null;
+        const ready = a.mode != .versus_ai or a.ai.brain.model() != null;
         const label = if (a.mode == .practice) "SET UP BOARD" else "BATTLE!";
         if (ui.button(rect(460, 684, 360, 88), label, ui.yellow, ready)) switch (a.mode) {
             .practice => {
@@ -271,13 +271,15 @@ pub const App = struct {
 
     fn modelButton(a: *App, gpa: Allocator, io: Io, r: ui.Rect, label: []const u8, role: connection.Role) void {
         var buf: [200]u8 = undefined;
-        const name = a.ai.model(role) orelse {
-            const text = if (a.ai.known == null) "Looking for models..." else if (a.ai.failure(role) != null) "Not connected. Tap to fix" else "No model found. Tap to fix";
-            if (ui.button(r, text, ui.red, a.ai.known != null)) a.openSettings(gpa, io);
+        const link = a.ai.link(role);
+        const name = link.model() orelse {
+            const text = if (link.known == null) "Looking for models..." else if (link.failure() != null) "Not connected. Tap to fix" else if (link.names().len > 0) "Choose a model" else "No model found. Tap to fix";
+            if (ui.button(r, text, ui.red, link.known != null)) a.openSettings(gpa, io);
             return;
         };
         if (!ui.button(r, std.fmt.bufPrint(&buf, "{s}: {s}", .{ label, name }) catch name, ui.green, true)) return;
-        a.ai.cycle(role);
+        if (link.known.?.models.unlabelled) return a.openSettings(gpa, io);
+        link.cycle();
         a.saveSettings(io);
     }
 
@@ -335,7 +337,7 @@ pub const App = struct {
         if (active) ui.rounded(ui.grow(r, 8), 22, ui.gold);
         ui.slab(r, if (who == .white) ui.blue else ui.red, 14, 6);
         ui.piece(.{ .color = who, .kind = .king }, r.x + 32, r.y + 45, 56, 0);
-        const name = if (a.mode != .versus_ai) (if (who == .white) "WHITE" else "BLACK") else if (who == a.human) "YOU" else a.ai.model(.brain) orelse "AI";
+        const name = if (a.mode != .versus_ai) (if (who == .white) "WHITE" else "BLACK") else if (who == a.human) "YOU" else a.ai.brain.model() orelse "AI";
         ui.titleFit(name, r.x + 66, r.y + 8, 28, 190, ui.white, .left);
 
         var x = r.x + 270;
@@ -481,7 +483,7 @@ pub const App = struct {
     fn hintList(a: *App, io: Io, r: ui.Rect) void {
         ui.pit(r);
         const t = a.hint orelse {
-            const text = if (a.ai.model(.brain) != null) "Tap HINT to see the best moves" else a.ai.failure(.brain) orelse "Hints need a decision model. Choose one in AI settings on the menu.";
+            const text = if (a.ai.brain.model() != null) "Tap HINT to see the best moves" else a.ai.brain.failure() orelse "Hints need a decision model. Choose one in AI settings on the menu.";
             _ = ui.paragraph(text, rect(r.x + 18, r.y + 16, r.width - 36, r.height), 21, ui.cream.fade(0.85));
             return;
         };
@@ -507,7 +509,7 @@ pub const App = struct {
         ui.pit(r);
         const inner = rect(r.x + 18, r.y + 14, r.width - 36, r.height - 28);
         const t = a.advice orelse {
-            const text = if (a.ai.model(.coach) != null) "Tap EXPLAIN and the coach will tell you why" else a.ai.failure(.coach) orelse "The coach needs a language model. Choose one in AI settings on the menu.";
+            const text = if (a.ai.coach.model() != null) "Tap EXPLAIN and the coach will tell you why" else a.ai.coach.failure() orelse "The coach needs a language model. Choose one in AI settings on the menu.";
             _ = ui.paragraph(text, inner, 21, ui.cream.fade(0.85));
             return;
         };

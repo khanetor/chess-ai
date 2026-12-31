@@ -1,6 +1,6 @@
 # Chess AI
 
-A chess game written in Zig with [raylib](https://github.com/raylib-zig/raylib-zig). Play a friend, play a local AI model, or set up a position and have a coach explain it.
+A chess game written in Zig with [raylib](https://github.com/raylib-zig/raylib-zig). Play a friend, play an AI model, or set up a position and have a coach explain it.
 
 ![A rapid chess game against tev1, with both clocks and the move history visible](docs/screenshots/versus-ai.webp)
 
@@ -37,27 +37,25 @@ Move by dragging or by tapping a piece and then a square. To castle, move the ki
 
 ## AI models
 
-Two-player games need no AI. For the rest, the simplest way is [Ollama](https://ollama.com) 0.40.9 or newer on the same computer:
+Two-player games need no AI. The rest uses two kinds of model, and each has its own server:
 
-```sh
-ollama pull tev1
-ollama pull muse-glimmer
-```
-
-| Role | Works with | Used for |
+| Role | Works with | Server |
 | - | - | - |
-| AI player and HINT | System One decision models such as `tev1`, `d3`, `d1` | Rating candidate moves |
-| Coach | Language models such as `muse-glimmer`, `qwen4` | Explaining the position in words |
+| AI player and HINT | Decision models such as `tev1`, `d3`, `d1` | Any server with the System One API, including Ollama |
+| Coach | Language models such as `muse-glimmer`, `qwen4` | Any service with an OpenAI-compatible API, such as OpenRouter or OpenAI, and Ollama |
+
+You can mix them freely, for example a decision model on your own computer and a hosted coach.
 
 ### AI settings
 
-Choose **AI SETTINGS** in the menu to use another server. Enter its address, and an API token if it needs one, then press Enter. The game finds the models by itself, so you only pick one from the list.
+Choose **AI SETTINGS** in the menu. Enter an address for each role, and an API token if the server needs one, then press Enter. The game finds the models by itself, so you only pick one from the list.
 
-- It finds models on Ollama, on `https://ollama.com`, and on other servers that offer the System One API. Playing through a paid server has not been tested yet.
-- If a server has no language models, the coach uses the Ollama on your own computer.
-- The settings are saved in `chess-ai/settings.json` in your user's settings folder. On macOS and Linux the token is stored there as plain text with owner-only permissions. On Windows it is kept in memory only; enter it again after restarting the game. If you used a token with an earlier Windows build, rotate it and save settings again to remove the old copy.
-- The token is cleared when you switch to a different server, so it is never sent to the wrong one.
-- The game sends the server only the position and the candidate moves.
+- For a hosted service, use the address from its documentation, usually ending in `/v1`, such as `https://openrouter.ai/api/v1`. Hosted services may charge you for each hint, AI move or explanation. Finding models was tested with real services, but playing through a paid account has not been tested yet.
+- Many hosted services do not say what each model can do. The game then lists all of them and waits for you to choose.
+- If you leave an address empty, the game looks for [Ollama](https://ollama.com) 0.40.9 or newer on this computer. To get the models, run `ollama pull tev1` and `ollama pull muse-glimmer`.
+- Each token is only sent to its own server, and is cleared when you change that address to a different server.
+- The game sends only the position and the candidate moves.
+- The settings are saved in `chess-ai/settings.json` in your user's settings folder. On macOS and Linux the tokens are stored there as plain text with owner-only permissions. On Windows they are kept in memory only, so enter them again after restarting the game.
 
 ### How the AI picks a move
 
